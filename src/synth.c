@@ -578,12 +578,12 @@ void synth_core_handle_key(int key, int down) {
     } else if (!down) {
 
     } else if(key > 0 && key < 128 && (q=strchr(shift_knob,key))) {
-        int i = q - shift_knob;
+        int i = (int)(q - shift_knob) + 1; /* +1: skip hidden RATE (knob 0); 8 keys -> LEVEL..REVERB */
         g.knobs[i] += 0.05f;
         if (g.knobs[i] > 1.f) g.knobs[i] = 1.f;
         synth_recalc_timing();
     } else if (key > 0 && key < 128 && (q=strchr(shift_idx,key))) {
-        int idx = q - shift_idx;
+        int idx = (int)(q - shift_idx) + 1; /* same mapping as shift_knob */
         g.knobs[idx] -= 0.05f;
         if (g.knobs[idx] < 0.f) g.knobs[idx] = 0.f;
         synth_recalc_timing();
@@ -1434,7 +1434,7 @@ int synth_platform_poll(int *cfg_w, int *cfg_h, int *cfg_count) {
             if (!input_own_gui())
                 synth_core_handle_motion(g.mouse_x, g.mouse_y);
         } else if (ev.type == KeyPress) {
-            KeySym ks = XLookupKeysym(&ev.xkey, 0);
+            KeySym ks = XLookupKeysym(&ev.xkey, (ev.xkey.state & ShiftMask) ? 1 : 0);
             char utf8[8] = {0};
             if (ks >= 32 && ks < 127) {
                 utf8[0] = (char)ks;
@@ -1443,7 +1443,7 @@ int synth_platform_poll(int *cfg_w, int *cfg_h, int *cfg_count) {
             if (!input_own_gui())
                 synth_core_handle_key((int)ks, 1);
         } else if (ev.type == KeyRelease) {
-            KeySym ks = XLookupKeysym(&ev.xkey, 0);
+            KeySym ks = XLookupKeysym(&ev.xkey, (ev.xkey.state & ShiftMask) ? 1 : 0);
             char utf8[8] = {0};
             if (ks >= 32 && ks < 127) {
                 utf8[0] = (char)ks;
