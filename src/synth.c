@@ -1601,10 +1601,10 @@ int synth_tick(char *err, size_t err_cap) {
     return g.alive;
 }
 int synth_set_steps(int n, char *err, size_t err_cap) {
-    if (n < 1 || n > SYNTH_MAX_STEPS) {
-        snprintf(err, err_cap, "synth_set_steps: length must be 1..%d", SYNTH_MAX_STEPS);
-        return -1;
-    }
+    (void)err;
+    (void)err_cap;
+    if (n < 1) n = 1;              /* silent clamp (was an error) */
+    if (n > SYNTH_MAX_STEPS) n = SYNTH_MAX_STEPS;
     pthread_mutex_lock(&g.mu);
     g.step_len = n;
     if (g.step_pos >= g.step_len) g.step_pos = 0;
@@ -1911,11 +1911,10 @@ int synth_set_skin(const char *name, char *err, size_t err_cap) {
 const char *synth_skin(void) { return synth_ui_skin(); }
 
 int synth_set_preset(int idx, char *err, size_t err_cap) {
-    if (idx < 0 || idx >= SYNTH_PRESETS) {
-        if (err && err_cap)
-            snprintf(err, err_cap, "synth_set_preset: index must be 0..%d", SYNTH_PRESETS - 1);
-        return -1;
-    }
+    (void)err;
+    (void)err_cap;
+    if (idx < 0) idx = 0;                         /* silent clamp (was an error) */
+    if (idx >= SYNTH_PRESETS) idx = SYNTH_PRESETS - 1;
     pthread_mutex_lock(&g.mu);
     g.preset = idx;
     g.preset_menu_open = 0;
