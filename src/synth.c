@@ -537,6 +537,7 @@ void synth_core_handle_release(int sx, int sy, int down) {
     synth_core_audio_lock();
     g.dirty = 1;
     g.drag_knob = 0;
+    if (g.drag_ribbon) g.pitch_bend = 0.f; /* spring back to centre on release */
     g.drag_ribbon = 0;
     g.mouse_down = 0;
     for (pad = 0; pad < SYNTH_PADS; pad++) {
