@@ -634,6 +634,9 @@ dist: prod
 	mkdir -p $(DIST_DIR)
 	cp -f $(SHAKTI) $(DIST_BIN)
 	chmod 755 $(DIST_BIN)
+ifeq ($(UNAME_S),Darwin)
+	codesign --force --sign - $(DIST_BIN)
+endif
 	@echo "dist $(DIST_BIN)"
 
 PROD_SIZE_CFLAGS := $(filter-out -O2 -g,$(CFLAGS)) -Os -DNDEBUG -DSHAKTI_MINSIZE=1 $(PROD_RELEASE_CFLAGS)
