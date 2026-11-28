@@ -70,6 +70,7 @@ typedef struct {
 } RestHandle;
 
 static char g_rest_server_token[4096];
+static int g_rest_token_bad;
 static char g_rest_client_token[4096];
 static int g_rest_tokens_inited;
 static int g_rest_inited;
@@ -110,6 +111,17 @@ static void rest_unlink_temps(void) {
     unlink(g_rest_auth_path);
 }
 
+static int rest_store_token(char *dst, size_t cap, const char *src, const char *name) {
+    dst[0] = 0;
+    if (!src || !src[0]) return 0;
+    if (strlen(src) >= cap) {
+        fprintf(stderr, "rest: %s too long\n", name);
+        return -1;
+    }
+    memcpy(dst, src, strlen(src) + 1);
+    return 0;
+}
+
 static void rest_init_tokens(void) {
     if (g_rest_tokens_inited) return;
     g_rest_tokens_inited = 1;
@@ -125,8 +137,11 @@ static void rest_init_tokens(void) {
         cli = legacy;
         used_legacy |= cli && cli[0];
     }
-    if (srv && srv[0]) snprintf(g_rest_server_token, sizeof g_rest_server_token, "%s", srv);
-    if (cli && cli[0]) snprintf(g_rest_client_token, sizeof g_rest_client_token, "%s", cli);
+    if (rest_store_token(g_rest_server_token, sizeof g_rest_server_token, srv,
+                         "SHAKTI_REST_SERVER_TOKEN") != 0 ||
+        rest_store_token(g_rest_client_token, sizeof g_rest_client_token, cli,
+                         "SHAKTI_REST_CLIENT_TOKEN") != 0)
+        g_rest_token_bad = 1;
     if (used_legacy)
         fprintf(stderr, "rest: SHAKTI_REST_TOKEN is deprecated; use SHAKTI_REST_SERVER_TOKEN "
                         "(inbound) and SHAKTI_REST_CLIENT_TOKEN (outbound)\n");
@@ -338,11 +353,46 @@ static int rest_extract_port(const char *url) {
     return https ? 443 : 80;
 }
 
+/* curl parses leading-zero, hex, and short IPv4 literals itself and ignores
+ * --resolve for them, so getaddrinfo's decimal reading is not the address
+ * that gets dialed. Reject anything that is not four canonical decimal octets. */
+static int rest_ipv4_literal_ambiguous(const char *host) {
+    int dots = 0;
+    int hex = 0;
+    int only_dec = 1;
+    if (!host || !host[0]) return 0;
+    for (const char *p = host; *p; p++) {
+        if (*p == '.') { dots++; continue; }
+        if (*p == 'x' || *p == 'X') { hex = 1; only_dec = 0; continue; }
+        if ((*p >= 'a' && *p <= 'f') || (*p >= 'A' && *p <= 'F')) { only_dec = 0; continue; }
+        if (*p < '0' || *p > '9') return 0;
+    }
+    if (hex || (dots == 0 && only_dec) || (dots > 0 && dots != 3)) return 1;
+    const char *p = host;
+    for (int i = 0; i < 4; i++) {
+        if (*p == '0' && p[1] >= '0' && p[1] <= '9') return 1;
+        int v = 0, digs = 0;
+        while (*p >= '0' && *p <= '9') {
+            v = v * 10 + (*p - '0');
+            if (v > 255) return 1;
+            digs++;
+            p++;
+        }
+        if (digs == 0) return 1;
+        if (i < 3) {
+            if (*p != '.') return 1;
+            p++;
+        }
+    }
+    return *p != 0;
+}
+
 /* Resolve once, reject private/blocked addrs, and build curl --resolve pin
  * "host:port:ip[,ip...]" so curl cannot rebind via a second DNS lookup. */
 static int rest_url_resolve_pin(const char *url, char *resolve_out, size_t resolve_cap) {
     char host[256];
     if (!rest_extract_host(url, host, sizeof host)) return 0;
+    if (rest_ipv4_literal_ambiguous(host)) return 0;
     int port = rest_extract_port(url);
     if (port <= 0) return 0;
 
@@ -935,6 +985,8 @@ static V *rest_http_request(const char *method, const char *url, const unsigned 
     if (!shakti_net_allowed())
         return v_err("rest: network disabled (SHAKTI_SAFE=1; set SHAKTI_ALLOW_NET=1)");
     rest_init();
+    if (g_rest_token_bad)
+        return v_err("rest: token too long");
     if (!method || !method[0] || !url || !url[0])
         return v_err("rest: empty method or url");
     if (rest_has_ctl(method) || rest_has_ctl(url) || rest_has_ctl(g_rest_client_token))
@@ -1103,10 +1155,11 @@ static void rest_set_cloexec(int fd) {
 }
 #endif
 
-static V *rest_do_listen(int port, const char *host) {
+static V *rest_do_listen(int port, const char *host, int tls) {
     if (!shakti_net_allowed())
         return v_err("rest_listen: network disabled (SHAKTI_SAFE=1; set SHAKTI_ALLOW_NET=1)");
     rest_init_tokens();
+    if (g_rest_token_bad) return v_err("rest_listen: token too long");
     if (port < 1 || port > 65535) return v_err("rest_listen: invalid port");
     if (!host || !host[0]) host = "127.0.0.1";
     if (!strcmp(host, "localhost")) host = "127.0.0.1";
@@ -1125,6 +1178,11 @@ static V *rest_do_listen(int port, const char *host) {
                         "shakti: warning: rest_listen on %s without SHAKTI_REST_SERVER_TOKEN; "
                         "any local process can call these endpoints\n", host);
             }
+        }
+        if (!loopback && !tls) {
+            const char *pt = getenv("SHAKTI_REST_ALLOW_PLAINTEXT");
+            if (!(pt && pt[0] == '1' && pt[1] == '\0'))
+                return v_err("rest_listen: non-loopback bind without TLS requires SHAKTI_REST_ALLOW_PLAINTEXT=1");
         }
     }
 
@@ -1249,7 +1307,7 @@ static V *rest_do_listen_tls(int port, const char *host, const char *cert, const
         return v_err("rest_listen_tls: cert and key required");
     void *ctx = shakti_tls_server_ctx(cert, key);
     if (!ctx) return v_err("rest_listen_tls: failed to load cert/key");
-    V *h = rest_do_listen(port, host);
+    V *h = rest_do_listen(port, host, 1);
     if (h->t == T_ERR) {
         shakti_tls_server_ctx_free(ctx);
         return h;
@@ -1401,6 +1459,19 @@ static V *rest_do_read_inner(RestHandle *conn) {
         if (!bearer || !rest_token_eq(bearer, g_rest_server_token)) {
             v_free(hdrs);
             rest_reject(conn, 401, "Unauthorized");
+            rest_clear_ws_meta(conn);
+#ifdef SHAKTI_HAVE_TLS
+            if (conn->ssl) {
+                shakti_tls_close(conn->ssl, conn->fd);
+                conn->ssl = NULL;
+                conn->fd = -1;
+            } else
+#endif
+            if (conn->fd >= 0) {
+                close(conn->fd);
+                conn->fd = -1;
+            }
+            conn->closed = 1;
             return v_err("rest_read: unauthorized");
         }
     }
@@ -1659,7 +1730,7 @@ V *bi_rest_listen(V **a, int n) {
 #else
     P(n < 1 || a[0]->t != T_INT, v_err("rest_listen(port[, host])"))
     const char *host = (n > 1 && a[1]->t == T_STR) ? a[1]->s : "127.0.0.1";
-    return rest_do_listen((int)a[0]->j, host);
+    return rest_do_listen((int)a[0]->j, host, 0);
 #endif
 }
 

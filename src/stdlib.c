@@ -286,7 +286,7 @@ static void walk_inner_paths_d(const char *base, WalkPaths *wp, int depth) {
         size_t nl = strlen(e->d_name);
         if (bl + 1 + nl >= 4096) continue;
         size_t plen = bl + 1 + nl;
-        char *path = malloc(plen + 1);
+        char *path = x_malloc(plen + 1, "walk");
         memcpy(path, base, bl);
         path[bl] = '/';
         memcpy(path + bl + 1, e->d_name, nl + 1);
@@ -587,7 +587,7 @@ V *bi_re_findall(V **a, in) {
     int off = 0;
     while (regexec(&rx, s + off, 1, m, 0) == 0) {
         long len = m[0].rm_eo - m[0].rm_so;
-        char *chunk = malloc((size_t)len + 1);
+        char *chunk = x_malloc((size_t)len + 1, "re_findall");
         memcpy(chunk, s + off + m[0].rm_so, (size_t)len);
         chunk[len] = 0;
         v_list_append_own(out, v_str(chunk));

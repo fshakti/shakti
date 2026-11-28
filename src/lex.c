@@ -2,6 +2,7 @@
 /* shakti/src/lex.c — tokenizer */
 #include "shakti_internal.h"
 #include <errno.h>
+#include <ctype.h>
 #include <stdio.h>
 
 static int is_id_start(char c) { return isalpha(c) || c=='_'; }
@@ -313,6 +314,10 @@ static Token lex_raw(Lexer *l) {
                     l->indent_top--;
                     l->pending_dedents++;
                 }
+                if (l->indent_stack[l->indent_top] != indent) {
+                    lex_fail(l, "indentation does not match an outer block");
+                    return make_tok(T_EOF_);
+                }
                 l->pending_dedents--;
                 return make_tok(T_DEDENT_);
             }
@@ -400,7 +405,11 @@ static Token lex_raw(Lexer *l) {
                 size_t hex0 = p;
                 W(p < l->len && isxdigit((unsigned char)s[p]), p++)
                 size_t ndig = p - hex0;
-                if (ndig >= 2 && (ndig % 2) == 0 && ndig < SHAKTI_TOKEN_TEXT) {
+                if (ndig >= SHAKTI_TOKEN_TEXT) {
+                    lex_fail(l, "token text exceeds 8191 bytes");
+                    return make_tok(T_EOF_);
+                }
+                if (ndig >= 2 && (ndig % 2) == 0) {
                     Token ct = {.type = T_CVECZ_};
                     ct.sval = lex_intern(l, s + hex0, ndig);
                     ct.ival = (int64_t)(ndig / 2);
@@ -422,8 +431,11 @@ static Token lex_raw(Lexer *l) {
                     l->pos = p;
                     return ct;
                 }
-                if (!neg_lit && ndig >= 4 && (ndig % 2) == 0 && ndig != 6 && ndig != 8
-                    && ndig < SHAKTI_TOKEN_TEXT) {
+                if (ndig >= SHAKTI_TOKEN_TEXT) {
+                    lex_fail(l, "token text exceeds 8191 bytes");
+                    return make_tok(T_EOF_);
+                }
+                if (!neg_lit && ndig >= 4 && (ndig % 2) == 0 && ndig != 6 && ndig != 8) {
                     Token ct = {.type = T_CVECZ_};
                     ct.sval = lex_intern(l, s + hex0, ndig);
                     ct.ival = (int64_t)(ndig / 2);
@@ -431,8 +443,25 @@ static Token lex_raw(Lexer *l) {
                     l->pos = p;
                     return ct;
                 }
-                t.ival = strtoll(s+start, NULL, 16);
-                if (neg_lit) t.ival = -t.ival;
+                errno = 0;
+                unsigned long long mag = strtoull(s + start, NULL, 16);
+                if (errno != ERANGE && neg_lit && mag == (unsigned long long)INT64_MAX + 1ull) {
+                    t.ival = INT64_MIN;
+                } else if (errno != ERANGE && mag <= (unsigned long long)INT64_MAX) {
+                    t.ival = (int64_t)mag;
+                    if (neg_lit) t.ival = -t.ival;
+                } else {
+                    double f = 0;
+                    const char *h = s + start;
+                    const char *hend = s + p;
+                    if (h + 1 < hend && h[0] == '0' && (h[1] == 'x' || h[1] == 'X')) h += 2;
+                    for (; h < hend; h++) {
+                        int d = isdigit((unsigned char)*h) ? *h - '0' : (tolower((unsigned char)*h) - 'a' + 10);
+                        f = f * 16.0 + (double)d;
+                    }
+                    t.type = T_FLOAT_;
+                    t.fval = neg_lit ? -f : f;
+                }
             } else {
                 int under = 0;
                 if(!lex_digits(l, &p, &under)) return make_tok(T_EOF_);
@@ -544,7 +573,10 @@ static Token lex_raw(Lexer *l) {
             size_t start = p;
             W(p<l->len && is_id_char(s[p]),p++)
             size_t n = p - start;
-            if(n >= SHAKTI_TOKEN_TEXT) n = SHAKTI_TOKEN_TEXT-1;
+            if(n >= SHAKTI_TOKEN_TEXT) {
+                lex_fail(l, "token text exceeds 8191 bytes");
+                return make_tok(T_EOF_);
+            }
             l->pos = p;
             for(size_t k = 0; k < sizeof lex_keywords / sizeof lex_keywords[0]; k++) {
                 const char *kw = lex_keywords[k].s;

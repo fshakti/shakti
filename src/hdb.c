@@ -182,7 +182,7 @@ static V *hdb_list_parts(const char *root, const char *table, const char *from, 
         return v_err("hdb: path too long");
 
     DIR *d = opendir(tdir);
-    if (!d) return v_list(0);
+    if (!d) return v_errf("hdb: cannot open table: %s", strerror(errno));
 
     int cap = 64, nent = 0;
     char **names = malloc((size_t)cap * sizeof(char *));

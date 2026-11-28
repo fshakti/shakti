@@ -61,7 +61,7 @@
 #define IPC_BCAST_MAX_READERS 16
 #define IPC_MAC_LEN 32u
 #define IPC_MCAST_TRAILER (8u + 8u + IPC_MAC_LEN)
-#define IPC_MCAST_SEEN 512
+#define IPC_MCAST_SEEN 1024
 /* Authenticated socket envelope trailer: seq (8, BE) + HMAC-SHA256 (32). */
 #define IPC_ENV_TRAILER (8u + IPC_MAC_LEN)
 #define IPC_REPLY_RATE_SLOTS 16
@@ -167,8 +167,10 @@ typedef struct {
     uint64_t reply_seq;
     IpcReplyRate reply_rate[IPC_REPLY_RATE_SLOTS];
     IpcReplyRate reply_rate_all;
-    uint8_t mcast_seen[IPC_MCAST_SEEN][16];
-    int mcast_seen_i;
+    struct {
+        uint8_t mac[16];
+        int64_t ts;
+    } mcast_seen[IPC_MCAST_SEEN];
     uint8_t sync_cookie[8];
     uint32_t sync_corr;
     int sync_cookie_set;

@@ -64,6 +64,7 @@ typedef struct SynthVoice {
     float age;
     int gate; /* samples until auto-release (0 = held until note_off) */
     int tone; /* SYNTH_TONE_* */
+    int drum; /* sequencer drum row; keyboard and note_on stay pitched */
 } SynthVoice;
 typedef enum {
     HIT_NONE = 0,
@@ -197,6 +198,7 @@ static const char *const g_preset_names[SYNTH_PRESETS] = {
 static void synth_trigger_note(int note, float vel);
 static void synth_release_note(int note);
 static void synth_voice_trigger(int note, float vel);
+static void synth_voice_trigger_drum(int note, float vel);
 static void synth_voice_trigger_gated(int note, float vel, int gate_samples);
 static void synth_voice_trigger_bass(int note, float vel, int gate_samples);
 static void metro_reset_unlocked(int on);
@@ -912,6 +914,7 @@ static SynthVoice *synth_voice_alloc(int note, float vel) {
     v->lp = 0.f;
     v->age = 0.f;
     v->gate = 0;
+    v->drum = 0;
     if (g.preset == 0) v->tone = SYNTH_TONE_PIANO;
     else if (g.preset == 2) v->tone = SYNTH_TONE_EPIANO;
     else if (g.preset == 3) v->tone = SYNTH_TONE_PAD;
@@ -920,6 +923,10 @@ static SynthVoice *synth_voice_alloc(int note, float vel) {
 }
 static void synth_voice_trigger(int note, float vel) {
     synth_voice_alloc(note, vel);
+}
+static void synth_voice_trigger_drum(int note, float vel) {
+    SynthVoice *v = synth_voice_alloc(note, vel);
+    v->drum = 1;
 }
 static void synth_voice_trigger_gated(int note, float vel, int gate_samples) {
     SynthVoice *v = synth_voice_alloc(note, vel);
@@ -1000,17 +1007,12 @@ static float synth_voice_sample(SynthVoice *v, float cutoff, float reso, float b
         if (v->gate == 0 && v->stage < 3)
             v->stage = 3;
     }
-    P(v->note < 48 && v != &g.voices[SYNTH_METRO_VOICE],synth_drum_sample(v))
+    P(v->drum,synth_drum_sample(v))
     if (v == &g.voices[SYNTH_METRO_VOICE]) {
         a = 0.f;
         d = 0.04f;
         s = 0.f;
         r = 0.05f;
-    } else if (v->note < 48) {
-        a = 0.f;
-        d = 0.06f;
-        s = 0.f;
-        r = 0.08f;
     } else if (v->tone == SYNTH_TONE_BASS) {
         a = 0.002f;
         d = 0.05f + knob_val(5) * 0.1f;
@@ -1109,7 +1111,7 @@ static void synth_seq_tick(void) {
             continue;
         }
         if (row < SYNTH_DRUM_ROWS) {
-            synth_voice_trigger(synth_row_midi_note(row), 1.f);
+            synth_voice_trigger_drum(synth_row_midi_note(row), 1.f);
         } else if (row == 4) {
             int gate = (int)(g.samples_per_step * 0.92);
             synth_voice_trigger_bass(synth_row_midi_note(row), 1.f, gate);

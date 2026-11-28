@@ -1391,7 +1391,10 @@ V *bi_pdf_text(V **a, int n) {
     P(!d || d->mode != PDF_READ, v_err("pdf_text: bad read handle"))
     int page_sel = 0; /* 0 = all, else 1-based */
     if (n >= 2) {
-        if (a[1]->t == T_INT) page_sel = (int)a[1]->j;
+        if (a[1]->t == T_INT) {
+            if (a[1]->j < 0 || a[1]->j > 2147483647) return v_err("pdf_text: page out of range");
+            page_sel = (int)a[1]->j;
+        }
         else if (a[1]->t == T_FLOAT) {
             if (!float_as_int(a[1]->f, &page_sel)) return v_err("pdf_text: page out of range");
         }

@@ -213,10 +213,16 @@ static int ipc_mcast_open_seal(IpcHandle *s, const char *key, unsigned char *buf
     int64_t ts = (int64_t)ipc_load_be64(body + len);
     int64_t now = (int64_t)time(NULL);
     if (ts < now - IPC_MCAST_SKEW || ts > now + IPC_MCAST_SKEW) return -1;
-    for (int i = 0; i < IPC_MCAST_SEEN; i++)
-        if (memcmp(s->mcast_seen[i], mac, 16) == 0) return -1;
-    memcpy(s->mcast_seen[s->mcast_seen_i], mac, 16);
-    s->mcast_seen_i = (s->mcast_seen_i + 1) % IPC_MCAST_SEEN;
+    int slot = -1;
+    for (int i = 0; i < IPC_MCAST_SEEN; i++) {
+        int live = s->mcast_seen[i].ts != 0 && s->mcast_seen[i].ts >= now - IPC_MCAST_SKEW;
+        if (live && memcmp(s->mcast_seen[i].mac, mac, 16) == 0) return -1;
+        if (!live && slot < 0) slot = i;
+    }
+    /* Every slot still remembers an unexpired packet: refuse rather than forget one. */
+    if (slot < 0) return -1;
+    memcpy(s->mcast_seen[slot].mac, mac, 16);
+    s->mcast_seen[slot].ts = ts;
     *plen = len;
     return 0;
 }
@@ -479,9 +485,17 @@ int ipc_mcast_open(const char *group, int port, const char *iface, const char *s
     return fd;
 }
 
+static int ipc_mcast_auth_ok(char *err, size_t err_cap) {
+    if (ipc_mcast_key()) return 0;
+    const char *allow = getenv("SHAKTI_IPC_MCAST_ALLOW_OPEN");
+    if (allow && allow[0] == '1' && allow[1] == '\0') return 0;
+    snprintf(err, err_cap, "ipc: multicast requires SHAKTI_IPC_MCAST_KEY or SHAKTI_IPC_MCAST_ALLOW_OPEN=1");
+    return -1;
+}
+
 int ipc_mcast_publish_on(IpcHandle *s, int fd, const unsigned char *data, size_t len,
                          char *err, size_t err_cap) {
-    ipc_mcast_warn_no_key();
+    if (ipc_mcast_auth_ok(err, err_cap) != 0) return -1;
     if (!s->mcast_addr_ok) {
         snprintf(err, err_cap, "ipc: mcast address unset");
         return -1;
@@ -516,6 +530,7 @@ int ipc_mcast_publish(IpcHandle *s, const unsigned char *data, size_t len, char 
 int ipc_mcast_recv(IpcHandle *s, int block, char **out, size_t *out_len,
                    struct sockaddr_storage *peer, socklen_t *peer_len,
                    char *err, size_t err_cap) {
+    if (ipc_mcast_auth_ok(err, err_cap) != 0) return -1;
     size_t max = IPC_UDP_MAX < IPC_MAX_MSG ? IPC_UDP_MAX : IPC_MAX_MSG;
     const char *key = ipc_mcast_key();
     unsigned char *raw = malloc(IPC_MCAST_CTX + max + 1);
@@ -714,6 +729,7 @@ static int ipc_reply_rate_ok(IpcHandle *s, int af, const uint8_t addr[16]) {
 
 int ipc_mcast_send_reply(IpcHandle *s, int af, uint16_t port, const uint8_t addr[16],
                          const unsigned char *data, size_t len, char *err, size_t err_cap) {
+    if (ipc_mcast_auth_ok(err, err_cap) != 0) return -1;
     if (!ipc_reply_dest_ok(af, port, addr)) {
         snprintf(err, err_cap, "ipc_reply: refusing reply to non-unicast address");
         return -1;

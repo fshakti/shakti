@@ -123,20 +123,31 @@ V *v_ivec(int64_t n) {
     }
     return v;
 }
+static int64_t vec_n_bounded(int64_t n, const char *where) {
+    if (n < 0) n = 0;
+    if (n > (int64_t)UINT32_MAX) shakti_oom(where);
+    return n;
+}
 V *v_fvec(int64_t n) {
+    n = vec_n_bounded(n, "v_fvec");
     V *v=v_alloc(T_FVEC); v->n=n; v->bits = 64;
+    v->_ht_cap = n > 0 ? (uint32_t)n : 0;
     v->F = try_calloc(n?n:1, sizeof(double));
     if (!v->F) { v_free(v); return v_err("v_fvec: out of memory"); }
     return v;
 }
 V *v_bvec(int64_t n) {
+    n = vec_n_bounded(n, "v_bvec");
     V *v=v_alloc(T_BVEC); v->n=n; v->bits = 1;
+    v->_ht_cap = n > 0 ? (uint32_t)n : 0;
     v->B = try_calloc(n?n:1, 1);
     if (!v->B) { v_free(v); return v_err("v_bvec: out of memory"); }
     return v;
 }
 V *v_cvec(int64_t n) {
+    n = vec_n_bounded(n, "v_cvec");
     V *v=v_alloc(T_CVEC); v->n=n; v->bits = 8;
+    v->_ht_cap = n > 0 ? (uint32_t)n : 0;
     v->B = try_calloc(n?n:1, 1);
     if (!v->B) { v_free(v); return v_err("v_cvec: out of memory"); }
     return v;

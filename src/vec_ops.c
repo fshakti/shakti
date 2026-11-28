@@ -375,8 +375,8 @@ V *vec_binop(V *a, V *b, int op) {
         unsigned char *rc = r->B;
         int zero = 0;
         switch (op) {
-        case OP_FLOORDIV: for (int64_t i = 0; i < n; i++) { zero |= !bc[i]; rc[i] = bc[i] ? ac[i] / bc[i] : 0; } break;
-        case OP_MOD: for (int64_t i = 0; i < n; i++) { zero |= !bc[i]; rc[i] = bc[i] ? ac[i] % bc[i] : 0; } break;
+        case OP_FLOORDIV: for (int64_t i = 0; i < n; i++) { zero |= !bc[i]; rc[i] = bc[i] ? (unsigned char)i64_floordiv((int64_t)ac[i], (int64_t)bc[i]) : 0; } break;
+        case OP_MOD: for (int64_t i = 0; i < n; i++) { zero |= !bc[i]; rc[i] = bc[i] ? (unsigned char)i64_mod((int64_t)ac[i], (int64_t)bc[i]) : 0; } break;
         default: break;
         }
         return div_result(r, zero, op);
@@ -421,8 +421,8 @@ V *vec_binop(V *a, V *b, int op) {
         const unsigned char *ac = a->B;
         unsigned char *rc = r->B;
         switch (op) {
-        case OP_FLOORDIV: for (int64_t i = 0; i < n; i++) rc[i] = y ? ac[i] / y : 0; break;
-        case OP_MOD: for (int64_t i = 0; i < n; i++) rc[i] = y ? ac[i] % y : 0; break;
+        case OP_FLOORDIV: for (int64_t i = 0; i < n; i++) rc[i] = y ? (unsigned char)i64_floordiv((int64_t)ac[i], y) : 0; break;
+        case OP_MOD: for (int64_t i = 0; i < n; i++) rc[i] = y ? (unsigned char)i64_mod((int64_t)ac[i], y) : 0; break;
         default: break;
         }
         return r;
@@ -467,8 +467,8 @@ V *vec_binop(V *a, V *b, int op) {
         unsigned char *rc = r->B;
         int zero = 0;
         switch (op) {
-        case OP_FLOORDIV: for (int64_t i = 0; i < n; i++) { zero |= !bc[i]; rc[i] = bc[i] ? x / bc[i] : 0; } break;
-        case OP_MOD: for (int64_t i = 0; i < n; i++) { zero |= !bc[i]; rc[i] = bc[i] ? x % bc[i] : 0; } break;
+        case OP_FLOORDIV: for (int64_t i = 0; i < n; i++) { zero |= !bc[i]; rc[i] = bc[i] ? (unsigned char)i64_floordiv(x, (int64_t)bc[i]) : 0; } break;
+        case OP_MOD: for (int64_t i = 0; i < n; i++) { zero |= !bc[i]; rc[i] = bc[i] ? (unsigned char)i64_mod(x, (int64_t)bc[i]) : 0; } break;
         default: break;
         }
         return div_result(r, zero, op);

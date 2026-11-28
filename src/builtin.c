@@ -1891,14 +1891,25 @@ static int ivec_own(V *v) {
     return 0;
 }
 static void numvec_grow(V *v, size_t el) {
-    uint32_t cap = v->_ht_cap ? v->_ht_cap : (v->n > 0 ? (uint32_t)v->n : 0);
+    if (v->n < 0 || v->n >= (int64_t)UINT32_MAX) shakti_oom("vec_append");
+    uint32_t n32 = (uint32_t)v->n;
+    uint32_t cap = v->_ht_cap;
+    if (cap < n32) cap = n32;
+    if (n32 < cap) return;
+    /* Doubling in uint32_t wraps at 2^31 and then realloc shrinks the buffer. */
+    if (cap > (UINT32_MAX / 2u)) shakti_oom("vec_append");
+    uint32_t next = cap ? cap * 2u : 8u;
+    if (next < n32 + 1u) {
+        if (n32 > UINT32_MAX - 8u) shakti_oom("vec_append");
+        next = n32 + 8u;
+    }
+    size_t bytes;
+    if (__builtin_mul_overflow((size_t)next, el, &bytes)) shakti_oom("vec_append");
     void *p;
-    if ((uint32_t)v->n < cap && cap) return;
-    cap = cap ? cap * 2 : 8;
-    if (v->t == T_FVEC) { p = x_realloc(v->F, (size_t)cap * el, "vec_append"); v->F = p; }
-    else if (v->t == T_IVEC) { p = x_realloc(v->J, (size_t)cap * el, "vec_append"); v->J = p; }
-    else { p = x_realloc(v->B, (size_t)cap * el, "vec_append"); v->B = p; }
-    v->_ht_cap = cap;
+    if (v->t == T_FVEC) { p = x_realloc(v->F, bytes, "vec_append"); v->F = p; }
+    else if (v->t == T_IVEC) { p = x_realloc(v->J, bytes, "vec_append"); v->J = p; }
+    else { p = x_realloc(v->B, bytes, "vec_append"); v->B = p; }
+    v->_ht_cap = next;
 }
 static V *bi_append(V**a,in){
     if (n >= 1 && a[0] && a[0]->owner_kind == V_OWNER_TABLE)

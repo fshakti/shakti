@@ -320,13 +320,9 @@ int ipc_shm_recv_side(IpcHandle *s, int block, int timeout_ms,
 }
 
 int ipc_shm_chan_name(char *dst, size_t cap, const char *user) {
-#if defined(__linux__)
     char prefix[48];
     snprintf(prefix, sizeof prefix, "/shakti_ipc_%lu_", (unsigned long)geteuid());
     return ipc_format_posix_shm_name(dst, cap, prefix, user);
-#else
-    return ipc_format_posix_shm_name(dst, cap, "/shakti_ipc_", user);
-#endif
 }
 
 int ipc_shm_check_fd(int fd, size_t *size_out, char *err, size_t err_cap) {

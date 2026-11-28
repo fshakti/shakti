@@ -531,6 +531,8 @@ static int http_content_length(const char *buf) {
         }
         size_t name_len = colon ? (size_t)(colon - p) : 0;
         while (name_len > 0 && (p[name_len - 1] == ' ' || p[name_len - 1] == '\t')) name_len--;
+        if (colon && name_len == 17 && !strncasecmp(p, "Transfer-Encoding", 17))
+            return -2;
         if (colon && name_len == 14 && !strncasecmp(p, "Content-Length", 14)) {
             if (seen) return -2;
             const char *num = colon + 1;
