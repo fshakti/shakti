@@ -594,6 +594,7 @@ void synth_core_handle_key(int key, int down) {
     }
     synth_core_audio_unlock();
 }
+#if defined(__linux__) && !defined(__EMSCRIPTEN__)
 /* ---- keys by position (prototype) ---------------------------------------
  * Plain letter keys play notes, chosen by the PHYSICAL key position (X11
  * keycode), so the same keys work on QWERTY, AZERTY, QWERTZ, ...
@@ -639,6 +640,7 @@ static void synth_core_key_note(int note, int down) {
     }
     synth_core_audio_unlock();
 }
+#endif
 static void synth_letterbox_update(void) {
     int ww = g.win_w, wh = g.win_h;
     float sx, sy;
