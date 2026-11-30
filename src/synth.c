@@ -25,6 +25,7 @@
 #include <X11/Xatom.h>
 #include <X11/Xutil.h>
 #include <X11/keysym.h>
+#include <X11/XKBlib.h>
 #include <alsa/asoundlib.h>
 #include "input.h"
 #endif
@@ -590,6 +591,51 @@ void synth_core_handle_key(int key, int down) {
         g.knobs[idx] -= 0.05f;
         if (g.knobs[idx] < 0.f) g.knobs[idx] = 0.f;
         synth_recalc_timing();
+    }
+    synth_core_audio_unlock();
+}
+/* ---- keys by position (prototype) ---------------------------------------
+ * Plain letter keys play notes, chosen by the PHYSICAL key position (X11
+ * keycode), so the same keys work on QWERTY, AZERTY, QWERTZ, ...
+ * Layout via env SHAKTI_SYNTH_KEYS: "piano" (default), "tracker", "off". */
+static unsigned char g_key_note_held[128];
+static int synth_keycode_note(unsigned keycode) {
+    /* X11 keycodes on Linux (evdev): physical key positions, same on every layout */
+    static const unsigned char piano_kc[]   = {38,25,39,26,40,41,28,42,29,43,30,44,45,32,46,33,47,48};
+    static const unsigned char piano_st[]   = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,10,11,12,13,14,15,16,17};
+    static const unsigned char tracker_kc[] = {52,39,53,40,54,55,42,56,43,57,44,58,59,46,60,47,61,
+                                               24,11,25,12,26,27,14,28,15,29,16,30,31,18,32,19,33};
+    static const unsigned char tracker_st[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,10,11,12,13,14,15,16,
+                                               12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28};
+    static int mode = -1;
+    unsigned n;
+    if (mode < 0) {
+        const char *env = getenv("SHAKTI_SYNTH_KEYS");
+        mode = (env && !strcmp(env, "off")) ? 0 : (env && !strcmp(env, "tracker")) ? 2 : 1;
+    }
+    if (mode == 1) {            /* piano: A-row = white keys, Q-row = black keys, A = C4 (60) */
+        for (n = 0; n < sizeof piano_kc; n++) if (piano_kc[n] == keycode) return 60 + piano_st[n];
+    } else if (mode == 2) {     /* tracker: Z-row = C3 (48) octave, Q-row = C4 (60) octave */
+        for (n = 0; n < sizeof tracker_kc; n++) if (tracker_kc[n] == keycode) return 48 + tracker_st[n];
+    }
+    return -1;
+}
+static void synth_core_key_note(int note, int down) {
+    int k;
+    if (note < 0 || note > 127) return;
+    synth_core_audio_lock();
+    g.dirty = 1;
+    k = note - g.base_note;
+    if (down) {
+        if (!g_key_note_held[note]) {           /* ignore auto-repeat */
+            g_key_note_held[note] = 1;
+            synth_voice_trigger(note, 0.85f);
+            if (k >= 0 && k < g.synth_keys) g.key_down[k] = 1;
+        }
+    } else if (g_key_note_held[note]) {
+        g_key_note_held[note] = 0;
+        i(SYNTH_VOICES, if (g.voices[i].on && g.voices[i].note == note) g.voices[i].stage = 3)
+        if (k >= 0 && k < g.synth_keys) g.key_down[k] = 0;
     }
     synth_core_audio_unlock();
 }
@@ -1298,6 +1344,7 @@ static int synth_x11_init(char *err, size_t cap) {
         snprintf(err, cap, "synth_open: cannot open X display");
         return -1;
     }
+    XkbSetDetectableAutoRepeat(g.dpy, True, NULL); /* held key: no fake releases */
     scr = DefaultScreen(g.dpy);
     g.scr = scr;
     if (!g.win) {
@@ -1443,8 +1490,12 @@ int synth_platform_poll(int *cfg_w, int *cfg_h, int *cfg_count) {
                 utf8[0] = (char)ks;
             }
             input_hub_inject_key((int)ks, (int)ev.xkey.state, utf8, 1);
-            if (!input_own_gui())
-                synth_core_handle_key((int)ks, 1);
+                if (!input_own_gui()) {
+                int note = (ev.xkey.state & (ShiftMask | ControlMask | Mod1Mask))
+                           ? -1 : synth_keycode_note(ev.xkey.keycode);
+                          if (note >= 0) synth_core_key_note(note, 1);
+                else synth_core_handle_key((int)ks, 1);
+            }
         } else if (ev.type == KeyRelease) {
             KeySym ks = XLookupKeysym(&ev.xkey, (ev.xkey.state & ShiftMask) ? 1 : 0);
             char utf8[8] = {0};
@@ -1452,8 +1503,11 @@ int synth_platform_poll(int *cfg_w, int *cfg_h, int *cfg_count) {
                 utf8[0] = (char)ks;
             }
             input_hub_inject_key((int)ks, (int)ev.xkey.state, utf8, 0);
-            if (!input_own_gui())
-                synth_core_handle_key((int)ks, 0);
+            if (!input_own_gui()) {
+                int note = synth_keycode_note(ev.xkey.keycode); /* no modifier check on release */
+                if (note >= 0 && g_key_note_held[note]) synth_core_key_note(note, 0);
+                else synth_core_handle_key((int)ks, 0);
+            }
         }
     }
     if (cfg_count) *cfg_count = count;
