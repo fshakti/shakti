@@ -84,7 +84,9 @@ typedef enum {
     HIT_KEY,
     HIT_LOOP_REC,
     HIT_LOOP_PLAY,
-    HIT_LOOP_CLR
+    HIT_LOOP_CLR,
+    HIT_BPM_M,
+    HIT_BPM_P
 } HitKind;
 typedef struct HitResult {
     HitKind kind;
@@ -259,6 +261,20 @@ static void synth_layout_compute(SynthLayout *L) {
         L->ribbon_track = L->ribbon_panel;
         L->knobs[8] = (UiRect){sliders_x + 8 * (sw + gap), ctrl_y, sw, slider_h};
     }
+    /* ---- transport: free space under the sound selector ---- */
+    {
+        int tx = M, tw = 180, bh = 28;
+        int half = (tw - 6) / 2;           /* two buttons per row   */
+        int third = (tw - 12) / 3;         /* three buttons per row */
+        L->transport     = (UiRect){tx, 60, half, bh};                   /* PLAY  */
+        L->metro_btn     = (UiRect){tx + half + 6, 60, half, bh};        /* METRO */
+        L->step_minus    = (UiRect){tx, 94, 40, bh};                     /* BPM - */
+        L->bpm_readout   = (UiRect){tx + 46, 94, tw - 92, bh};          /* BPM   */
+        L->step_plus     = (UiRect){tx + tw - 40, 94, 40, bh};           /* BPM + */
+        L->loop_rec_btn  = (UiRect){tx, 128, third, bh};                 /* REC   */
+        L->loop_play_btn = (UiRect){tx + third + 6, 128, third, bh};     /* LOOP  */
+        L->loop_clr_btn  = (UiRect){tx + 2 * (third + 6), 128, third, bh}; /* CLR */
+    }
     /* ---- maximized keyboard ---- */
     {
         int ky = 10 + 150 + 8;
@@ -309,6 +325,13 @@ static HitResult synth_hit_test(int dx, int dy) {
         h.kind = HIT_PRESET;
         return h;
     }
+    if (uir_contains(g.layout.transport, dx, dy))     { h.kind = HIT_PLAY;      return h; }
+    if (uir_contains(g.layout.metro_btn, dx, dy))     { h.kind = HIT_METRO;     return h; }
+    if (uir_contains(g.layout.step_minus, dx, dy))    { h.kind = HIT_BPM_M;     return h; }
+    if (uir_contains(g.layout.step_plus, dx, dy))     { h.kind = HIT_BPM_P;     return h; }
+    if (uir_contains(g.layout.loop_rec_btn, dx, dy))  { h.kind = HIT_LOOP_REC;  return h; }
+    if (uir_contains(g.layout.loop_play_btn, dx, dy)) { h.kind = HIT_LOOP_PLAY; return h; }
+    if (uir_contains(g.layout.loop_clr_btn, dx, dy))  { h.kind = HIT_LOOP_CLR;  return h; }
     for (k = 1; k < SYNTH_KNOBS; k++)
         if (uir_contains(g.layout.knobs[k], dx, dy)) {
             h.kind = HIT_KNOB;
@@ -352,6 +375,18 @@ void synth_core_ui_draw(void) {
         synth_ui_emit_slider(L->knobs[k], knob_val(k), knob_lbl[k]);
     synth_ui_emit_btn(L->preset_box, col_btn, col_btn_lo, 0, 0, g_preset_names[g.preset]);
     synth_ui_emit_slider(L->ribbon_panel, (g.pitch_bend + 1.f) * 0.5f, "PITCH");
+    {
+        char bpm_txt[SYNTH_UI_TEXT_MAX];
+        snprintf(bpm_txt, sizeof bpm_txt, "BPM %d", (int)(synth_bpm() + 0.5f));
+        synth_ui_emit_btn(L->transport, col_accent, col_btn_lo, g.playing, 0, g.playing ? "STOP" : "PLAY");
+        synth_ui_emit_btn(L->metro_btn, col_accent, col_btn_lo, g.metro_on, 0, "METRO");
+        synth_ui_emit_btn(L->step_minus, col_btn, col_btn_lo, 0, 0, "-");
+        synth_ui_emit_btn(L->bpm_readout, col_btn, col_btn_lo, 0, 0, bpm_txt);
+        synth_ui_emit_btn(L->step_plus, col_btn, col_btn_lo, 0, 0, "+");
+        synth_ui_emit_btn(L->loop_rec_btn, col_accent, col_btn_lo, g.loop_recording || g.loop_arm, 0, "REC");
+        synth_ui_emit_btn(L->loop_play_btn, col_accent, col_btn_lo, g.loop_playing, 0, "LOOP");
+        synth_ui_emit_btn(L->loop_clr_btn, col_btn, col_btn_lo, 0, 0, "CLR");
+    }
     for (k = 0; k < g.synth_keys; k++) {
         if (synth_key_is_black(k)) continue;
         synth_ui_emit_piano_key(L->keys[k], g.key_down[k], synth_key_midi(k) == 60 ? 2 : 0);
@@ -437,6 +472,14 @@ void synth_core_handle_click(int sx, int sy, int down) {
             synth_loop_sync_target();
             g.loop_flash = 12;
         }
+        goto click_done;
+    }
+    if (down && (h.kind == HIT_BPM_M || h.kind == HIT_BPM_P)) {
+        float bpm = synth_bpm() + (h.kind == HIT_BPM_P ? 5.f : -5.f);
+        if (bpm < 40.f) bpm = 40.f;
+        if (bpm > 240.f) bpm = 240.f;
+        g.knobs[0] = (bpm - 40.f) / 200.f;
+        synth_recalc_timing();
         goto click_done;
     }
     if (down && h.kind == HIT_LOOP_PLAY) {
