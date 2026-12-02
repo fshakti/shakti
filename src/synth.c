@@ -60,7 +60,8 @@ typedef struct SynthVoice {
     float env;
     int stage;
     float vel;
-    float lp;
+    float lp; /* SVF low-pass state */
+    float bp; /* SVF band-pass state */
     float age;
     int gate; /* samples until auto-release (0 = held until note_off) */
     int tone; /* SYNTH_TONE_* */
@@ -657,8 +658,10 @@ static float knob_val(int i) {
 }
 static float synth_bpm(void) { return 40.f + knob_val(0) * 200.f; }
 static float synth_master(void) { return knob_val(1); }
-static float synth_cutoff(void) { return 200.f + knob_val(2) * 7800.f; }
-static float synth_reso(void) { return knob_val(3) * 0.72f; }
+/* Exponential sweep, 40 Hz .. 16 kHz, so each part of the knob is audible. */
+static float synth_cutoff(void) { return 40.f * powf(400.f, knob_val(2)); }
+/* 0 .. 0.95; the SVF damping is 2 - 2*reso, so Q runs from 0.5 to 10. */
+static float synth_reso(void) { return knob_val(3) * 0.95f; }
 static float synth_reverb_amount(void) { return knob_val(8); }
 static float synth_reverb_tick(float input, float amount) {
     float a = g.reverb_a[g.reverb_ai];
@@ -909,6 +912,7 @@ static SynthVoice *synth_voice_alloc(int note, float vel) {
     v->stage = 0;
     v->vel = vel;
     v->lp = 0.f;
+    v->bp = 0.f;
     v->age = 0.f;
     v->gate = 0;
     if (g.preset == 0) v->tone = SYNTH_TONE_PIANO;
@@ -1087,8 +1091,22 @@ static float synth_voice_sample(SynthVoice *v, float cutoff, float reso, float b
         fc = cutoff / (float)SYNTH_SR;
     }
     if (fc > 0.45f) fc = 0.45f;
-    v->lp += fc * (out - v->lp);
-    out = v->lp + reso * (out - v->lp);
+    {
+        /* Resonant 2-pole state-variable low-pass (trapezoidal / TPT form).
+           The old one-pole used fc/SR as its coefficient, which put the real
+           corner at 32..1393 Hz for a 200..8000 Hz knob, and "reso" mixed the
+           dry signal back in, which undid the filter instead of adding a peak. */
+        float gg = tanf((float)SYNTH_PI * fc);
+        float k = 2.f - 2.f * reso;
+        float a1 = 1.f / (1.f + gg * (gg + k));
+        float a2 = gg * a1, a3 = gg * a2;
+        float v3 = out - v->lp;
+        float v1 = a1 * v->bp + a2 * v3;
+        float v2 = v->lp + a2 * v->bp + a3 * v3;
+        v->bp = 2.f * v1 - v->bp;
+        v->lp = 2.f * v2 - v->lp;
+        out = v2 * (1.f - 0.35f * reso); /* keep the resonant peak from clipping the mix */
+    }
     return out;
 }
 static void synth_seq_tick(void) {
@@ -1134,6 +1152,7 @@ static void metro_play_beat(int accent) {
     v->stage = 0;
     v->vel = accent ? 0.95f : 0.8f;
     v->lp = 0.f;
+    v->bp = 0.f;
 }
 static void metro_reset_unlocked(int on) {
     g.metro_on = on ? 1 : 0;
