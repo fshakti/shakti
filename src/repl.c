@@ -131,7 +131,7 @@ static const char *HL_BIS[] = {
     "print","len","range","type","int","float","str","list","bool",
     "sum","avg","min","max","dot","mmul","abs","sqrt",
     "sort","reverse","zip","enumerate","map","filter",
-    "table","ktable","columns","shape","head","tail","sublist","drop","catenate",
+    "table","ktable","columns","shape","head","tail","sublist","drop","catenate","join",
     "append","pop","keys","values",
     "load","save","input","repr","clock","timer","eval","exit",
     "read","write","readlines",
@@ -143,7 +143,6 @@ static const char *HL_BIS[] = {
     "json_loads","json_dumps","json_load","json_dump",
     "sorted","any","all","isinstance","instanceof","hasattr","getattr",
     "chr","ord","hex","dict","set","next","assert",
-    "int64","float64",
     NULL
 };
 static int hl_in(const char *w, const char **t) {

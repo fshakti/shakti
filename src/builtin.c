@@ -306,7 +306,7 @@ static const char *BUILTINS[] = {
     "bin","asof_sort","asof_bin","asof_index","asof_index_count",
     "parse_check",
     "sort","reverse","zip","enumerate","map","filter",
-    "table","columns","shape","head","tail","sublist","drop","catenate","group_sum",
+    "table","columns","shape","head","tail","sublist","drop","catenate","join","group_sum",
     "append","pop","keys","values",
     "load","save","input","readline","wait","repr","clock","timer",
     "input_get_hz","input_set_hz","input_get_x","input_get_y","input_get_wheel",
@@ -2237,6 +2237,141 @@ static V *bi_catenate(V**a,in){
     for(int64_t i=0;i<nb;i++) r->L[k++]=cat_item(a[1], i);
     return r;
 }
+/* One buffer for every part. A matrix is its rows, in order, as one vector. */
+static V *join_oom(V *r) {
+    if (!r) return v_err("join: out of memory");
+    return r;
+}
+static V *join_mat(V *m) {
+    int64_t rows = m->n > 0 ? m->n : 0, cols = mat_cols(m), n;
+    if (cols < 0) cols = 0;
+    if (__builtin_mul_overflow(rows, cols, &n) || n < 0) return v_err("join: too large");
+    if (m->t == T_IMAT) {
+        V *r = join_oom(v_ivec(n));
+        if (r->t == T_ERR || !n) return r;
+        memcpy(r->J, m->J, (size_t)n * 8);
+        return r;
+    }
+    if (m->t == T_FMAT) {
+        V *r = join_oom(v_fvec(n));
+        if (r->t == T_ERR || !n) return r;
+        memcpy(r->F, m->F, (size_t)n * 8);
+        return r;
+    }
+    if (m->t == T_BMAT) {
+        V *r = join_oom(v_bvec(n));
+        if (r->t == T_ERR || !n) return r;
+        memcpy(r->B, m->B, (size_t)n);
+        return r;
+    }
+    if (m->t == T_CMAT) {
+        V *r = join_oom(v_cvec(n));
+        if (r->t == T_ERR || !n) return r;
+        memcpy(r->B, m->B, (size_t)n);
+        return r;
+    }
+    return v_err("join(parts)");
+}
+static V *join_strs(V *parts) {
+    int64_t total = 0, i;
+    char *buf, *w;
+    for (i = 0; i < parts->n; i++) {
+        V *p = parts->L[i];
+        int64_t pn = p->s ? (int64_t)strlen(p->s) : 0;
+        if (__builtin_add_overflow(total, pn, &total) || total < 0) return v_err("join: too large");
+    }
+    if ((uint64_t)total > SIZE_MAX - 1) return v_err("join: too large");
+    buf = malloc((size_t)total + 1);
+    if (!buf) return v_err("join: out of memory");
+    w = buf;
+    for (i = 0; i < parts->n; i++) {
+        V *p = parts->L[i];
+        int64_t pn = p->s ? (int64_t)strlen(p->s) : 0;
+        if (pn) { memcpy(w, p->s, (size_t)pn); w += pn; }
+    }
+    *w = 0;
+    return v_str_take(buf);
+}
+static V *join_vecs(V *parts, int kind) {
+    int64_t total = 0, i, k = 0;
+    for (i = 0; i < parts->n; i++) {
+        int64_t pn = seq_n(parts->L[i]);
+        if (__builtin_add_overflow(total, pn, &total) || total < 0) return v_err("join: too large");
+    }
+    if (kind == T_IVEC) {
+        V *r = join_oom(v_ivec(total));
+        if (r->t == T_ERR) return r;
+        for (i = 0; i < parts->n; i++) {
+            V *p = parts->L[i];
+            int64_t pn = seq_n(p);
+            if (pn) memcpy(r->J + k, p->J, (size_t)pn * 8);
+            k += pn;
+        }
+        return r;
+    }
+    if (kind == T_FVEC) {
+        V *r = join_oom(v_fvec(total));
+        if (r->t == T_ERR) return r;
+        for (i = 0; i < parts->n; i++) {
+            V *p = parts->L[i];
+            int64_t pn = seq_n(p);
+            if (pn) memcpy(r->F + k, p->F, (size_t)pn * 8);
+            k += pn;
+        }
+        return r;
+    }
+    if (kind == T_CVEC || kind == T_BVEC) {
+        V *r = join_oom(kind == T_CVEC ? v_cvec(total) : v_bvec(total));
+        if (r->t == T_ERR) return r;
+        for (i = 0; i < parts->n; i++) {
+            V *p = parts->L[i];
+            int64_t pn = seq_n(p);
+            if (pn) memcpy(r->B + k, p->B, (size_t)pn);
+            k += pn;
+        }
+        return r;
+    }
+    return v_err("join(parts)");
+}
+static V *join_items(V *parts) {
+    int64_t total = 0, i, k = 0;
+    V *r;
+    for (i = 0; i < parts->n; i++) {
+        int64_t pn = seq_n(parts->L[i]);
+        if (__builtin_add_overflow(total, pn, &total) || total < 0) return v_err("join: too large");
+    }
+    r = join_oom(v_list(total));
+    if (r->t == T_ERR) return r;
+    for (i = 0; i < parts->n; i++) {
+        V *p = parts->L[i];
+        int64_t pn = seq_n(p), j;
+        for (j = 0; j < pn; j++) r->L[k++] = seq_elem(p, j);
+    }
+    return r;
+}
+static V *bi_join(V **a, in) {
+    V *parts;
+    int kind = 0, same = 1;
+    int64_t i;
+    P(n != 1, v_err("join(parts)"))
+    parts = a[0];
+    if (!parts || parts->t == T_ERR) return parts && parts->t == T_ERR ? v_ref(parts) : v_err("join(parts)");
+    if (is_mat_t(parts->t)) return join_mat(parts);
+    P(parts->t != T_LIST, v_err("join(parts)"))
+    if (parts->n == 0) return v_list(0);
+    if (!parts->L) return v_err("join(parts)");
+    for (i = 0; i < parts->n; i++) {
+        V *p = parts->L[i];
+        if (!p) return v_err("join: not a sequence");
+        if (p->t == T_ERR) return v_ref(p);
+        if (!is_seq_t(p->t)) return v_err("join: not a sequence");
+        if (i == 0) kind = p->t;
+        else if (p->t != kind) same = 0;
+    }
+    if (same && kind == T_STR) return join_strs(parts);
+    if (same && kind != T_LIST) return join_vecs(parts, kind);
+    return join_items(parts);
+}
 static V *bi_group_sum(V**a,in){
     if(n<3||a[0]->t!=T_TABLE) {
         char buf[128];
@@ -2416,7 +2551,7 @@ static V *bi_parse_check(V **a, int n);
 BI0(parse_check)
 BI0(sort) BI0(reverse) BI0(zip) BI0(enumerate)
 BIE(map) BIE(filter) BIKWE(sorted)
-BIKW(table) BI0(columns) BI0(shape) BI0(head) BI0(tail) BI0(sublist) BI0(drop) BI0(catenate) BI0(group_sum)
+BIKW(table) BI0(columns) BI0(shape) BI0(head) BI0(tail) BI0(sublist) BI0(drop) BI0(catenate) BI0(join) BI0(group_sum)
 BI0(append) BI0(pop) BI0(keys) BI0(values) BI0(next)
 BI0(input) BI0(readline) BI0(wait) BI0(repr)
 BI0(input_get_hz) BI0(input_set_hz)
@@ -2761,6 +2896,7 @@ static const BiEntry bi_tab[] = {
     {"ipc_shm_view", bi_w_ipc_shm_view},
 #endif
     {"isinstance", bi_w_isinstance_class},
+    {"join", bi_w_join},
     {"json_dump", bi_w_json_dump},
     {"json_dumps", bi_w_json_dumps},
     {"json_load", bi_w_json_load},

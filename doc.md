@@ -212,7 +212,7 @@ inlining is recovered with LTO on the default link (see [README build](README.md
 - `//` and `%` are floor division: `x = (x // y) * y + (x % y)`, for ints and for finite floats. `x % inf` is `x` when `x` is finite and at least 0, and `inf` when `x` is finite and negative
 - A float `sum` adds in one order on a given build, so one vector sums to the same bits every run. Accelerate, NEON and a plain loop can still disagree with each other, and a sum is not promised bit-identical across platforms or thread counts
 - A bool is not a number: `True + 1` is an error
-- A list is indexed by one int. Indexing a list by a mask or by a list of indices is an error
+- A list is indexed by one int, or by a `list[bool]` of the same length, which keeps the items where it is true (the same rule as a vector). Indexing a list by a list of indices is an error. A mask of another length is an error (`vector mask length mismatch`)
 - Storing an int into a `list[char]` wraps modulo 256
 - `union` and `outer` join tables. They are not arithmetic
 - A string escape is `\n`, `\t`, `\\`, `\'` or `\"`. Any other backslash keeps the character that follows it. `\0` in a normal string is a parse error. In `b"..."`, `\0` is a zero byte and `\xHH` is the byte for two hex digits; `len(b"a\x00bc")` is 4
@@ -228,9 +228,12 @@ inlining is recovered with LTO on the default link (see [README build](README.md
 - `0xHH` (exactly two hex digits) is `char`; `0x1234` (even length except 6/8) is `list[char]`; `0c…` is always `list[char]`; 6/8-digit or odd `0x` is `int`
 - Adding, subtracting, or multiplying a `list[char]` stays `list[char]` while every result fits in a byte. A result outside 0..255 makes the whole value `list[int]` (or `list[float]` if it does not fit in an int), the same number `char` arithmetic returns.
 - `char(n)` builds a `char` from an int (distinct from `chr`, which returns a
-  one-character `str`)
+  one-character `str`). `ord(s)` is the first byte of a non-empty `str`; an empty string or another type is an error
 - `int(x)` of a float truncates toward zero; a NaN, an infinity or a float outside the int range
   (`int(1e19)`) is an error value
+- `float(x)` converts an int, a char (its code), a bool (`True` is `1.0`), a float, or a string that is one number, surrounding whitespace aside. No argument is `0.0`. Anything else is an error. There is no `float64` or `int64` builtin: an int and a float are 64-bit, and a vector of them is `list[int]` or `list[float]`
+- `set(a, b, ...)` is a list of the arguments with duplicates dropped by `repr`, in the order they first appear. `set()` is `[]`
+- `isinstance(x, "list[int]")` and `instanceof` are the same function. A string is compared with `type(x)`. A class matches an instance of that class or a subclass. `hasattr(obj, name)` is whether a dict or a table has that key. `getattr(obj, name[, default])` reads it; a missing key is `None`, or `default` when one is passed. On another type, `hasattr` is `False` and `getattr` is `None`
 - `parse_check(src)` returns `dict(ok, error)` — syntax only, no eval
 - `assert e` and `assert e, msg` are statements: the whole expression is asserted
   (`assert [1] = [2]` fails); `assert(e, msg)` works too
@@ -367,7 +370,22 @@ Leading `@` decorates. `mmul(a, b)` multiplies matrices.
 | `pop()` | `list`, `list[int]`, `list[float]`, `list[bool]`, `list[char]`. A table column is an error (`pop: table column`) |
 | `keys()`, `values()` | `dict`, `table` |
 | `len()` | `list`, `str`, `ivec`, `fvec`, `bvec`, `list[char]`, `matrix[int]`, `matrix[float]`, `matrix[bool]`, `matrix[char]` |
+| `upper()`, `lower()` | `str`, `list[char]` — ASCII A–Z / a–z; other bytes are copied |
+| `strip()` | `str` — drop leading and trailing space, tab, CR, and LF |
+| `split()` | `str` — split on space, tab, CR, LF, vertical tab, and form feed; empty pieces are dropped |
+| `split(sep)`, `split(sep, max)` | `str` — split on a literal `sep`. An empty `sep` is an error. Leading and trailing empty pieces are kept. `max` is a non-negative int: the number of cuts (`0` returns the text as one piece). Omitted, every cut is made |
+| `replace(old, new)`, `replace(old, new, count)` | `str` — non-overlapping replacement. An empty `old` is an error. `count` is a non-negative int (`0` changes nothing). Omitted, every match is replaced |
+| `startswith(prefix)`, `endswith(suffix)` | `str` — `True` when the bytes match. An empty prefix or suffix is `True` |
 | `find(substr)` | `str` — byte index of first match, or `-1` |
+| `join(parts)` | `str` — insert this string between the strings in `parts` (`",".join(["a", "b"])` is `a,b`). An empty separator concatenates. An empty `parts` is `""`. A non-string item is an error |
+
+```ie
+print("AbC".lower())                 # abc
+print("  hi\n".strip())              # hi
+print("a-b-c".split("-", 1))         # ["a", "b-c"]
+print("aaa".replace("a", "b", 2))    # bba
+print("abc".startswith("ab"))        # True
+```
 
 ## Lists
 
@@ -379,7 +397,10 @@ Leading `@` decorates. `mmul(a, b)` multiplies matrices.
 | `sublist(n, xs)` | First `n` items. A negative `n` takes from the end. |
 | `sublist([i, n], xs)` | `n` items starting at index `i` (`i` may be negative). |
 | `drop(n, xs)` | Drop the first `n` items. A negative `n` drops from the end. |
+| `sort(xs)` | A copy, sorted. An `ivec`, an `fvec`, or a `list[char]` sorts by value (a NaN sorts last). A list of numbers or strings sorts the same way; other list items are ordered by type tag. Anything else (`sort("abc")`, a `list[bool]`) is `sort: unsupported type`. The argument is left as it was. |
+| `head(xs[, n])`, `tail(xs[, n])` | The first or last `n` items of a vector, list, or table (default 5; a negative `n` is 0). Another type is `None`. |
 | `catenate(x, y)` | Join lists, vectors, or strings. `+` on `list[int]` adds element-wise; `catenate` joins. A matrix joins by rows: with a matrix of its kind and width, or a vector of its row kind and width (one row), the result is a matrix; otherwise its rows are items of a `list`. |
+| `join(parts)` | Concatenate every part in one allocation. A list of strings is one string (`join(["ab", "cd"])` is `abcd`). A list of one vector type (`list[int]`, `list[float]`, `list[bool]`, `list[char]`) is that type. A list of lists, or a mix of sequences, is one `list` of their items. A matrix is its rows in one vector (`join([[1, 2], [3, 4]])` is `[1, 2, 3, 4]`). `join([])` is `[]`. A non-sequence item, or a size that overflows, is an error. Infix `t1 join t2 on col` is the SQL form, not this call. |
 | `x in xs` | `True` when some item of a list or vector, or row of a matrix, is `= x` (`1 in [1.0, 2.0]`, `[1, 2] in [[1, 2], [3, 4]]`); in a str, a substring or a char; in a dict, a key. A `list[int]` on the left of a `list[int]`, or of a list whose items are all ints, gives a `list[bool]`, one per item (`range(3) in [1, 2]` is `[False, True, True]`); on the left of a list with an item that isn't an int it is an error (`[1, 2] in [[1, 2], [3]]`). A `list[bool]` is never found, nor is a row of a `matrix[bool]` (`=` doesn't compare a `list[bool]`). `not in` is the negation. |
 
 ```ie
@@ -391,6 +412,8 @@ print(drop(2, xs))            # [3, 4, 5]
 print(drop(-1, xs))           # [1, 2, 3, 4]
 print(catenate(1 2, 3 4))     # [1, 2, 3, 4]
 print(catenate("ab", "cd"))   # abcd
+print(join(["ab", "cd"]))     # abcd
+print(",".join(["a", "b"]))   # a,b
 m : catenate([[1, 2]], [[3, 4]])
 print(repr(m))                # [[1, 2], [3, 4]], a matrix[int]
 print(len(xs))                # 5
@@ -398,7 +421,8 @@ print(len(xs))                # 5
 
 `xs[i:j]` is a sublist. `xs[n:]` drops the first `n` items. `xs[i:j:k]` takes every
 `k`th item. A bound or step is an int (a char counts), or left out (or None); anything else
-is an error value (`xs[1.5:3]` is "slice bound must be an int").
+is an error value (`xs[1.5:3]` is "slice bound must be an int"). A same-length `list[bool]`
+keeps the true items: `["a", "b", "c"][[True, False, True]]` is `["a", "c"]`.
 
 ## Vectors
 
@@ -559,6 +583,8 @@ and `reverse(d)` is the dict with its entries in reverse order.
 
 ## Process / REPL
 
+- `clock()` and `timer()` are the same monotonic clock, in seconds, as a float.
+- `machine()` is a dict of host inventory. `os` is always there. Outside safe mode it also has `cpu`, `ram`, `gpu`, and `disks`; the values are display strings (`Operating system: …`). With `SHAKTI_SAFE=1` it sets `safe_mode` and leaves `cpu`, `gpu`, and `disks` empty.
 - REPL: `\q` or `\q N` — terminate the process with integer status (default `0`). Invalid `\q` args print `usage: \q [N]` and stay in the REPL.
 - Soft leave: type `quit` or `exit` to leave the REPL loop without forcing a non-zero status.
 - Other meta-commands: `\d` / `\help` / `help` (built-in grammar card), `\v` (vars), `\w` (names). See [REPL](#repl) under the CLI section.
@@ -691,7 +717,7 @@ A function that takes one row's value is applied with `@`. `=` of two columns of
 length is a `list[bool]`, one item per row, and so are `!=`, `<`, `>`, `<=` and `>=`.
 `where` keeps the rows whose item is true. A column compared with one value is one bool per
 row (`amount > 15`, `name = "ada"`). Columns of different lengths still compare as values
-(`=` is one `false`). `not` of a mask is one bool, so a per-row negation is `!=`.
+(`=` is one `false`). `not` of a `list[bool]` is an error, so a per-row negation is `!=`.
 `(lambda a,b: a=b)@` still compares a pair per row. `numbers`, `lastname` and `encode`
 below are functions the caller defines.
 
