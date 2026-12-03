@@ -55,16 +55,6 @@
 #define WIN32_LEAN_AND_MEAN 1
 #endif
 #endif
-static int cmp_i64(const void *a, const void *b) {
-    int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
-    return (x > y) - (x < y);
-}
-static int cmp_f64(const void *a, const void *b) {
-    double x = *(const double *)a, y = *(const double *)b;
-    int xn = x != x, yn = y != y;
-    if (xn || yn) return xn - yn; /* NaN sorts after numbers */
-    return (x > y) - (x < y);
-}
 extern const char *type_name(int t);
 extern Node *fn_ast[];
 extern V *eval(Node *n, Env *e);
@@ -890,46 +880,6 @@ V *bi_json_dump(V **a, in) {
     V *p[2] = {a[1], s};
     V *r = bi_fwrite(p, 2);
     v_free(s);
-    return r;
-}
-static int v_cmp_repr(V *a, V *b) {
-    char *ra = v_repr(a), *rb = v_repr(b);
-    int c = strcmp(ra ? ra : "", rb ? rb : "");
-    free(ra);
-    free(rb);
-    return c;
-}
-static int cmp_vptr(const void *a, const void *b) {
-    V *x = *(V *const *)a, *y = *(V *const *)b;
-    if (!x || !y) return (x != NULL) - (y != NULL);
-    if ((x->t == T_INT || x->t == T_FLOAT) && (y->t == T_INT || y->t == T_FLOAT)) {
-        double dx = x->t == T_INT ? (double)x->j : x->f;
-        double dy = y->t == T_INT ? (double)y->j : y->f;
-        int xn = dx != dx, yn = dy != dy;
-        if (xn || yn) return xn - yn;
-        return (dx > dy) - (dx < dy);
-    }
-    if (x->t == T_STR && y->t == T_STR) return strcmp(x->s ? x->s : "", y->s ? y->s : "");
-    if (x->t != y->t) return (x->t > y->t) - (x->t < y->t);
-    return v_cmp_repr(x, y);
-}
-V *bi_sorted(V **a, in, V **kwn, V **kwv, int nkw, Env *e) {
-    (void)kwn;
-    (void)kwv;
-    (void)nkw;
-    (void)e;
-    P(n < 1,v_list(0))
-    if (a[0]->t == T_IVEC || a[0]->t == T_FVEC) {
-        V*x=v_copy(a[0]);
-        if(x->t==T_IVEC)
-            qsort(x->J, (size_t)x->n, sizeof(int64_t), cmp_i64);
-        else
-            qsort(x->F, (size_t)x->n, sizeof(double), cmp_f64);
-        return x;
-    }
-    P(a[0]->t != T_LIST,v_err("sorted(list)"))
-    V *r = v_copy(a[0]);
-    qsort(r->L, (size_t)r->n, sizeof(V *), cmp_vptr);
     return r;
 }
 /* any(xs) and all(xs) of one list or vector test its items, as Python's do; with several

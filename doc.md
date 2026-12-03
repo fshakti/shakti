@@ -398,6 +398,8 @@ print("abc".startswith("ab"))        # True
 | `sublist([i, n], xs)` | `n` items starting at index `i` (`i` may be negative). |
 | `drop(n, xs)` | Drop the first `n` items. A negative `n` drops from the end. |
 | `sort(xs)` | A copy, sorted. An `ivec`, an `fvec`, or a `list[char]` sorts by value (a NaN sorts last). A list of numbers or strings sorts the same way; other list items are ordered by type tag. Anything else (`sort("abc")`, a `list[bool]`) is `sort: unsupported type`. The argument is left as it was. |
+| `sorted(xs)` | A copy, sorted, of an `ivec`, an `fvec`, or a list. A list of numbers or strings sorts as `sort` does; other same-type list items order by `repr`. Anything else is `sorted(list)`. |
+| `sort(xs, key: f)`, `sorted(xs, key: f)` | Order by `f` of each item (stable). `f` must be a function. A second positional argument is `sort(xs)` / `sorted(xs)`. |
 | `head(xs[, n])`, `tail(xs[, n])` | The first or last `n` items of a vector, list, or table (default 5; a negative `n` is 0). Another type is `None`. |
 | `catenate(x, y)` | Join lists, vectors, or strings. `+` on `list[int]` adds element-wise; `catenate` joins. A matrix joins by rows: with a matrix of its kind and width, or a vector of its row kind and width (one row), the result is a matrix; otherwise its rows are items of a `list`. |
 | `join(parts)` | Concatenate every part in one allocation. A list of strings is one string (`join(["ab", "cd"])` is `abcd`). A list of one vector type (`list[int]`, `list[float]`, `list[bool]`, `list[char]`) is that type. A list of lists, or a mix of sequences, is one `list` of their items. A matrix is its rows in one vector (`join([[1, 2], [3, 4]])` is `[1, 2, 3, 4]`). `join([])` is `[]`. A non-sequence item, or a size that overflows, is an error. Infix `t1 join t2 on col` is the SQL form, not this call. |
@@ -410,6 +412,7 @@ print(sublist(-2, xs))        # [4, 5]
 print(sublist([1, 3], xs))    # [2, 3, 4]
 print(drop(2, xs))            # [3, 4, 5]
 print(drop(-1, xs))           # [1, 2, 3, 4]
+print(sorted(["aa", "b", "ccc"], key: len))  # ["b", "aa", "ccc"]
 print(catenate(1 2, 3 4))     # [1, 2, 3, 4]
 print(catenate("ab", "cd"))   # abcd
 print(join(["ab", "cd"]))     # abcd

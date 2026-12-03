@@ -39,7 +39,6 @@ extern V *bi_json_loads(V**,in);
 extern V *bi_json_dumps(V**,in);
 extern V *bi_json_load(V**,in);
 extern V *bi_json_dump(V**,in);
-extern V *bi_sorted(V**,in,V**,V**,int nkw,Env*);
 extern V *bi_any(V**,in);
 extern V *bi_all(V**,in);
 extern V *bi_isinstance(V**,in);
@@ -1062,12 +1061,41 @@ static int cmp_list_v(const void*a,const void*b){
     if(x->t==T_STR&&y->t==T_STR) return strcmp(x->s?x->s:"", y->s?y->s:"");
     return (x->t>y->t)-(x->t<y->t);
 }
-static V *bi_sort(V**a,in){P(n<1,v_list(0))V*v=a[0];
+static int cmp_vptr(const void *a, const void *b);
+static V *sort_by_key(V *v, V *fn, Env *e, const char *who, int allow_cvec);
+static V *bi_sort(V**a,in,V**kwn,V**kwv,int nkw,Env*e){
+    P(n<1,v_list(0))
+    P(n>1,v_err("sort(xs)"))
+    V*key=kw_get(kwn,kwv,nkw,"key");
+    if(key){
+        P(key->t!=T_FN,v_err("sort: key must be a function"))
+        return sort_by_key(a[0],key,e,"sort",1);
+    }
+    V*v=a[0];
     if(v->t==T_IVEC){V*r=v_copy(v);qsort(r->J,r->n,8,cmp_i64);return r;}
     if(v->t==T_FVEC){V*r=v_copy(v);qsort(r->F,r->n,8,cmp_f64);return r;}
     if(v->t==T_CVEC){V*r=v_copy(v);qsort(r->B,r->n,1,cmp_u8);return r;}
     if(v->t==T_LIST){V*r=v_copy(v);if(r->n>1&&r->L)qsort(r->L,(size_t)r->n,sizeof(V*),cmp_list_v);return r;}
     return v_err("sort: unsupported type");}
+static V *bi_sorted(V**a,in,V**kwn,V**kwv,int nkw,Env*e){
+    P(n<1,v_list(0))
+    P(n>1,v_err("sorted(xs)"))
+    V*key=kw_get(kwn,kwv,nkw,"key");
+    if(key){
+        P(key->t!=T_FN,v_err("sorted: key must be a function"))
+        return sort_by_key(a[0],key,e,"sorted",0);
+    }
+    if(a[0]->t==T_IVEC||a[0]->t==T_FVEC){
+        V*x=v_copy(a[0]);
+        if(x->t==T_IVEC) qsort(x->J,(size_t)x->n,sizeof(int64_t),cmp_i64);
+        else qsort(x->F,(size_t)x->n,sizeof(double),cmp_f64);
+        return x;
+    }
+    P(a[0]->t!=T_LIST,v_err("sorted(list)"))
+    V*r=v_copy(a[0]);
+    if(r->n>1&&r->L) qsort(r->L,(size_t)r->n,sizeof(V*),cmp_vptr);
+    return r;
+}
 /* q-compatible bin(keys, query): last i with keys[i] <= query; -1 below range. */
 static V *bi_bin(V**a,in){
     P(n<2,v_err("bin(keys, query)"))
@@ -1756,6 +1784,123 @@ static V *item_at(V *v, int64_t i) {
     if (is_mat_t(v->t)) return v_mat_row(v, i);
     if (v->t==T_DICT) return v_ref(v->keys->L[i]);
     return seq_elem(v, i);
+}
+static int cmp_vals(V *x, V *y) {
+    if (!x || !y) return (x != NULL) - (y != NULL);
+    if ((x->t == T_INT || x->t == T_FLOAT) && (y->t == T_INT || y->t == T_FLOAT)) {
+        double dx = x->t == T_INT ? (double)x->j : x->f;
+        double dy = y->t == T_INT ? (double)y->j : y->f;
+        int xn = dx != dx, yn = dy != dy;
+        if (xn || yn) return xn - yn;
+        return (dx > dy) - (dx < dy);
+    }
+    if (x->t == T_STR && y->t == T_STR) return strcmp(x->s ? x->s : "", y->s ? y->s : "");
+    if (x->t != y->t) return (x->t > y->t) - (x->t < y->t);
+    {
+        char *ra = v_repr(x), *rb = v_repr(y);
+        int c = strcmp(ra ? ra : "", rb ? rb : "");
+        free(ra);
+        free(rb);
+        return c;
+    }
+}
+static int cmp_vptr(const void *a, const void *b) {
+    return cmp_vals(*(V *const *)a, *(V *const *)b);
+}
+typedef struct { V *key; int64_t i; } SortKey;
+static int cmp_sort_key(const void *a, const void *b) {
+    const SortKey *x = a, *y = b;
+    int c = cmp_vals(x->key, y->key);
+    if (c) return c;
+    return (x->i > y->i) - (x->i < y->i);
+}
+static V *call_sort_key(V *fn, V *item, Env *e) {
+    V *rv;
+    if (fn->n == -1) rv = builtin_call(fn->s, &item, 1, NULL, NULL, 0, e);
+    else rv = shakti_call_fn(fn, NULL, &item, 1, NULL, NULL, 0, e);
+    if (g_returning) {
+        g_returning = 0;
+        v_free(rv);
+        rv = g_retval;
+        g_retval = NULL;
+    }
+    if (g_error) {
+        V *er = g_error_val ? g_error_val : v_err("sort: key function raised");
+        g_error_val = NULL;
+        g_error = 0;
+        v_free(rv);
+        return er;
+    }
+    return rv ? rv : v_nil();
+}
+static V *permute_by_index(V *src, const SortKey *ord, const char *who) {
+    int64_t n = src->n, i;
+    V *r = v_copy(src);
+    if (n <= 1) return r;
+    if (r->t == T_LIST) {
+        V **tmp = try_calloc((size_t)n, sizeof(V *));
+        if (!tmp) { v_free(r); return v_errf("%s: out of memory", who); }
+        memcpy(tmp, r->L, (size_t)n * sizeof(V *));
+        for (i = 0; i < n; i++) r->L[i] = tmp[ord[i].i];
+        free(tmp);
+        return r;
+    }
+    if (r->t == T_IVEC) {
+        int64_t *tmp = try_calloc((size_t)n, sizeof(int64_t));
+        if (!tmp) { v_free(r); return v_errf("%s: out of memory", who); }
+        memcpy(tmp, r->J, (size_t)n * sizeof(int64_t));
+        for (i = 0; i < n; i++) r->J[i] = tmp[ord[i].i];
+        free(tmp);
+        return r;
+    }
+    if (r->t == T_FVEC) {
+        double *tmp = try_calloc((size_t)n, sizeof(double));
+        if (!tmp) { v_free(r); return v_errf("%s: out of memory", who); }
+        memcpy(tmp, r->F, (size_t)n * sizeof(double));
+        for (i = 0; i < n; i++) r->F[i] = tmp[ord[i].i];
+        free(tmp);
+        return r;
+    }
+    if (r->t == T_CVEC) {
+        unsigned char *tmp = try_calloc((size_t)n, 1);
+        if (!tmp) { v_free(r); return v_errf("%s: out of memory", who); }
+        memcpy(tmp, r->B, (size_t)n);
+        for (i = 0; i < n; i++) r->B[i] = tmp[ord[i].i];
+        free(tmp);
+        return r;
+    }
+    v_free(r);
+    return v_errf("%s: unsupported type", who);
+}
+static V *sort_by_key(V *v, V *fn, Env *e, const char *who, int allow_cvec) {
+    int64_t n, i, got;
+    SortKey *ord;
+    V *r, *item, *err;
+    if (!(v->t == T_IVEC || v->t == T_FVEC || v->t == T_LIST || (allow_cvec && v->t == T_CVEC)))
+        return v_err(allow_cvec ? "sort: unsupported type" : "sorted(list)");
+    n = v->n < 0 ? 0 : v->n;
+    if (n == 0) return v_copy(v);
+    ord = try_calloc((size_t)n, sizeof *ord);
+    if (!ord) return v_errf("%s: out of memory", who);
+    for (i = 0, got = 0; i < n; i++) {
+        item = item_at(v, i);
+        ord[i].key = call_sort_key(fn, item, e);
+        ord[i].i = i;
+        v_free(item);
+        got = i + 1;
+        if (ord[i].key && ord[i].key->t == T_ERR) {
+            err = ord[i].key;
+            ord[i].key = NULL;
+            for (i = 0; i < got; i++) v_free(ord[i].key);
+            free(ord);
+            return err;
+        }
+    }
+    if (n > 1) qsort(ord, (size_t)n, sizeof *ord, cmp_sort_key);
+    r = permute_by_index(v, ord, who);
+    for (i = 0; i < n; i++) v_free(ord[i].key);
+    free(ord);
+    return r;
 }
 static V *bi_enumerate(V**a,in){
     P(n<1,v_list(0))V*v=a[0];int64_t cnt=seq_n(v);
@@ -2549,7 +2694,7 @@ BI0(sqrt) BI0(floor) BI0(ceil) BI0(exp) BI0(log) BI0(sin) BI0(cos) BI0(tan)
 BI0(bin) BI0(asof_sort) BI0(asof_bin) BI0(asof_index) BI0(asof_index_count)
 static V *bi_parse_check(V **a, int n);
 BI0(parse_check)
-BI0(sort) BI0(reverse) BI0(zip) BI0(enumerate)
+BIKWE(sort) BI0(reverse) BI0(zip) BI0(enumerate)
 BIE(map) BIE(filter) BIKWE(sorted)
 BIKW(table) BI0(columns) BI0(shape) BI0(head) BI0(tail) BI0(sublist) BI0(drop) BI0(catenate) BI0(join) BI0(group_sum)
 BI0(append) BI0(pop) BI0(keys) BI0(values) BI0(next)
@@ -3184,6 +3329,7 @@ static int bi_kw_known(const char *name, V **kwn, int nkw) {
         if (!strcmp(name, "print") && (!strcmp(s, "sep") || !strcmp(s, "end"))) ok = 1;
         if (!strcmp(name, "load") && (!strcmp(s, "exec") || !strcmp(s, "__dir__") ||
                                        !strcmp(s, "schema"))) ok = 1;
+        if ((!strcmp(name, "sort") || !strcmp(name, "sorted")) && !strcmp(s, "key")) ok = 1;
         if (!ok) return 0;
     }
     return 1;
