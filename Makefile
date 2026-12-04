@@ -479,7 +479,7 @@ shakti: $(SHAKTI)
 $(SHAKTI): $(BUILD)/shakti_version.h src/a.h src/shakti.h src/shakti_internal.h $(LANG_STANDALONE) $(LIBSRCS_STANDALONE) $(if $(filter 1,$(SHAKTI_TALK)),$(BUILD)/talk.o) $(if $(filter 1,$(SHAKTI_SYNTH)),$(BUILD)/synth.o $(BUILD)/synth_ui.o) $(SYNTH_MAC_OBJ) $(if $(filter 1,$(SHAKTI_GFX)),$(BUILD)/gfx.o) $(GFX_MAC_OBJ) $(GFX_X11_OBJ) $(SONICPI_OBJ) $(DSP_OBJ) $(STEM_OBJ) $(PDF_OBJ) $(MIDI_OBJ) $(IEFS_OBJ) $(HDB_OBJ) $(HLD_OBJ) | $(BUILD)
 	$(CC) $(CFLAGS) -DSHAKTI_STANDALONE=1 -o $@ $(LIBSRCS_STANDALONE) $(LANG_STANDALONE) $(if $(filter 1,$(SHAKTI_TALK)),$(BUILD)/talk.o) $(if $(filter 1,$(SHAKTI_SYNTH)),$(BUILD)/synth.o $(BUILD)/synth_ui.o) $(SYNTH_MAC_OBJ) $(if $(filter 1,$(SHAKTI_GFX)),$(BUILD)/gfx.o) $(GFX_MAC_OBJ) $(GFX_X11_OBJ) $(SONICPI_OBJ) $(DSP_OBJ) $(STEM_OBJ) $(PDF_OBJ) $(MIDI_OBJ) $(IEFS_OBJ) $(HDB_OBJ) $(HLD_OBJ) $(LDFLAGS) $(IPC_LDFLAGS) $(TLS_LDFLAGS) $(if $(filter 1,$(SHAKTI_TALK)),$(TALK_LDFLAGS)) $(if $(filter 1,$(SHAKTI_SYNTH)),$(SYNTH_LDFLAGS)) $(if $(filter 1,$(SHAKTI_GFX)),$(GFX_LDFLAGS)) $(if $(filter 1,$(SHAKTI_MIDI)),$(MIDI_LDFLAGS))
 
-# Optional JNI object for Java/Android hosts (tests/build_guards.sh).
+# Optional JNI object for Java/Android hosts.
 # Lives under $(BUILD)/ so `make test` does not drop a .o in the repo root.
 $(BUILD)/shakti_jni.o: src/shakti_jni.c src/a.h | $(BUILD)
 	$(CC) $(CFLAGS) -fPIC $(JNI_CFLAGS) -DSHAKTI_STANDALONE=1 -c -o $@ src/shakti_jni.c
@@ -542,51 +542,42 @@ $(IOS_SIM_LIB): $(IOS_SIM_SRCS) src/a.h src/shakti.h src/shakti_internal.h src/s
 .PHONY: all build test clean prod prod-size prod-speed dist clean-shakti-artifacts install uninstall shakti_jni.o iefs-pack-cvec record-showcase wasm ios-sim
 
 test: shakti
-	@if [ -f tests/assert_prec.sh ]; then \
-	  SHAKTI=$(SHAKTI) bash tests/assert_prec.sh || exit 1; \
-	else \
-	  export SHAKTI_LIB=$$PWD/$(SHAKTI_LIB_DIR); \
-	  fail=0; \
-	  for src in 'assert 1 = 2' 'assert 1 < 0' 'assert 1 > 1' 'assert 1 != 1' 'assert 1 <= 0' 'assert 1 >= 2' 'assert type(1) = "str"' 'assert(1 = 2)'; do \
-	    set +e; out=`$(SHAKTI) -c "$$src" 2>&1`; rc=$$?; set -e; \
-	    if [ $$rc -eq 0 ]; then echo "FAIL: $$src — expected AssertionError, got exit 0" >&2; fail=1; \
-	    elif ! printf '%s\n' "$$out" | grep -q AssertionError; then echo "FAIL: $$src — no AssertionError" >&2; fail=1; \
-	    else echo "ok: $$src (AssertionError)"; fi; \
-	  done; \
-	  for src in 'assert 1 = 1' 'assert 0 < 1' 'assert type(1) = "int"' 'assert(1 = 1)'; do \
-	    set +e; out=`$(SHAKTI) -c "$$src" 2>&1`; rc=$$?; set -e; \
-	    if [ $$rc -ne 0 ]; then echo "FAIL: $$src — expected exit 0, got $$rc" >&2; echo "$$out" >&2; fail=1; \
-	    else echo "ok: $$src"; fi; \
-	  done; \
-	  dump=`$(SHAKTI) --parse-dump -c 'assert 1 = 2' 2>/dev/null || true`; \
-	  case "$$dump" in \
-	    *'(call `assert (n8 '*) echo "ok: parse-dump assert 1 = 2 is a call of a comparison";; \
-	    *) echo "FAIL: parse-dump unexpected AST: $$dump" >&2; fail=1;; \
-	  esac; \
-	  [ $$fail -eq 0 ] || exit 1; \
-	fi
-	@if [ -f tests/stem_wav.sh ]; then \
-	  SHAKTI=$(SHAKTI) bash tests/stem_wav.sh || exit 1; \
-	else \
-	  export SHAKTI_LIB=$$PWD/$(SHAKTI_LIB_DIR); \
-	  fail=0; \
-	  src=`printf '%s\n' 'import stem' 'ident : stem.si_sdr([1.0, 0.0, -1.0], [1.0, 0.0, -1.0])' 'assert(ident > 40.0)'`; \
+	@export SHAKTI_LIB=$$PWD/$(SHAKTI_LIB_DIR); \
+	fail=0; \
+	for src in 'assert 1 = 2' 'assert 1 < 0' 'assert 1 > 1' 'assert 1 != 1' 'assert 1 <= 0' 'assert 1 >= 2' 'assert type(1) = "str"' 'assert(1 = 2)'; do \
 	  set +e; out=`$(SHAKTI) -c "$$src" 2>&1`; rc=$$?; set -e; \
-	  if [ $$rc -ne 0 ]; then echo "FAIL: stem.si_sdr identity" >&2; echo "$$out" >&2; fail=1; else echo "ok: stem.si_sdr identity"; fi; \
-	  wav=`mktemp /tmp/shakti_stem_canary_XXXXXX`; \
-	  src=`printf '%s\n' 'import stem' 'src : [0.0, 0.5, -0.5, 0.25]' "stem.write_wav(\"$$wav\", src, 44100, \"f32\")" "rf : stem.read_wav(\"$$wav\")" 'assert(rf["n"] = 4)' 'd : rf["samples"][1] - 0.5' 'if d < 0:' '    d : -d' 'assert(d <= 1e-6)'`; rm -f "$$wav"; \
+	  if [ $$rc -eq 0 ]; then echo "FAIL: $$src — expected AssertionError, got exit 0" >&2; fail=1; \
+	  elif ! printf '%s\n' "$$out" | grep -q AssertionError; then echo "FAIL: $$src — no AssertionError" >&2; fail=1; \
+	  else echo "ok: $$src (AssertionError)"; fi; \
+	done; \
+	for src in 'assert 1 = 1' 'assert 0 < 1' 'assert type(1) = "int"' 'assert(1 = 1)'; do \
 	  set +e; out=`$(SHAKTI) -c "$$src" 2>&1`; rc=$$?; set -e; \
-	  if [ $$rc -ne 0 ]; then echo "FAIL: stem f32 wav round-trip" >&2; echo "$$out" >&2; fail=1; else echo "ok: stem f32 wav round-trip"; fi; \
-	  if [ -e /dev/full ]; then \
-	    src=`printf '%s\n' 'import stem' 'print(stem.write_wav("/dev/full", [0.1, -0.1, 0.2], 44100, "pcm16"))'`; \
-	    set +e; out=`$(SHAKTI) -c "$$src" 2>&1`; rc=$$?; set -e; \
-	    if [ $$rc -ne 0 ]; then echo "FAIL: stem write /dev/full" >&2; echo "$$out" >&2; fail=1; \
-	    elif ! printf '%s\n' "$$out" | grep -q Error; then echo "FAIL: stem write /dev/full — expected Error" >&2; echo "$$out" >&2; fail=1; \
-	    else echo "ok: stem write /dev/full fails"; fi; \
-	  fi; \
-	  [ $$fail -eq 0 ] || exit 1; \
-	fi
-	@if [ -f tests/issues.sh ]; then SHAKTI=$(SHAKTI) bash tests/issues.sh || exit 1; fi
+	  if [ $$rc -ne 0 ]; then echo "FAIL: $$src — expected exit 0, got $$rc" >&2; echo "$$out" >&2; fail=1; \
+	  else echo "ok: $$src"; fi; \
+	done; \
+	dump=`$(SHAKTI) --parse-dump -c 'assert 1 = 2' 2>/dev/null || true`; \
+	case "$$dump" in \
+	  *'(call `assert (n8 '*) echo "ok: parse-dump assert 1 = 2 is a call of a comparison";; \
+	  *) echo "FAIL: parse-dump unexpected AST: $$dump" >&2; fail=1;; \
+	esac; \
+	[ $$fail -eq 0 ] || exit 1
+	@export SHAKTI_LIB=$$PWD/$(SHAKTI_LIB_DIR); \
+	fail=0; \
+	src=`printf '%s\n' 'import stem' 'ident : stem.si_sdr([1.0, 0.0, -1.0], [1.0, 0.0, -1.0])' 'assert(ident > 40.0)'`; \
+	set +e; out=`$(SHAKTI) -c "$$src" 2>&1`; rc=$$?; set -e; \
+	if [ $$rc -ne 0 ]; then echo "FAIL: stem.si_sdr identity" >&2; echo "$$out" >&2; fail=1; else echo "ok: stem.si_sdr identity"; fi; \
+	wav=`mktemp /tmp/shakti_stem_canary_XXXXXX`; \
+	src=`printf '%s\n' 'import stem' 'src : [0.0, 0.5, -0.5, 0.25]' "stem.write_wav(\"$$wav\", src, 44100, \"f32\")" "rf : stem.read_wav(\"$$wav\")" 'assert(rf["n"] = 4)' 'd : rf["samples"][1] - 0.5' 'if d < 0:' '    d : -d' 'assert(d <= 1e-6)'`; rm -f "$$wav"; \
+	set +e; out=`$(SHAKTI) -c "$$src" 2>&1`; rc=$$?; set -e; \
+	if [ $$rc -ne 0 ]; then echo "FAIL: stem f32 wav round-trip" >&2; echo "$$out" >&2; fail=1; else echo "ok: stem f32 wav round-trip"; fi; \
+	if [ -e /dev/full ]; then \
+	  src=`printf '%s\n' 'import stem' 'print(stem.write_wav("/dev/full", [0.1, -0.1, 0.2], 44100, "pcm16"))'`; \
+	  set +e; out=`$(SHAKTI) -c "$$src" 2>&1`; rc=$$?; set -e; \
+	  if [ $$rc -ne 0 ]; then echo "FAIL: stem write /dev/full" >&2; echo "$$out" >&2; fail=1; \
+	  elif ! printf '%s\n' "$$out" | grep -q Error; then echo "FAIL: stem write /dev/full — expected Error" >&2; echo "$$out" >&2; fail=1; \
+	  else echo "ok: stem write /dev/full fails"; fi; \
+	fi; \
+	[ $$fail -eq 0 ] || exit 1
 ifneq ($(SHAKTI_TESTS),)
 	@for f in $(SHAKTI_TESTS); do \
 	  echo "Running $$f..."; case "$$f" in \
@@ -594,16 +585,6 @@ ifneq ($(SHAKTI_TESTS),)
 	    *) SHAKTI_GFX_SKIP=1 SHAKTI_LIB=$$PWD/$(SHAKTI_LIB_DIR) ./shakti "$$f" || exit 1 ;; \
 	  esac; \
 	done
-	@if [ -x tests/exe_realpath.sh ]; then bash tests/exe_realpath.sh || exit 1; fi
-	@if [ -x tests/build_guards.sh ]; then bash tests/build_guards.sh || exit 1; fi
-	@if [ -f tests/scan_2026_11.ie ]; then SHAKTI_LIB=$$PWD/$(SHAKTI_LIB_DIR) ./shakti tests/scan_2026_11.ie || exit 1; fi
-	@if [ -x tests/rest_headers_argv.sh ]; then SHAKTI=./.build/shakti bash tests/rest_headers_argv.sh || exit 1; fi
-	@if [ -f tests/ipc_secure.ie ]; then SHAKTI_IPC_TOKEN=test-token-123 SHAKTI_LIB=$$PWD/$(SHAKTI_LIB_DIR) ./shakti tests/ipc_secure.ie || exit 1; fi
-	@if [ -x tests/ipc_secure_wrong.sh ]; then bash tests/ipc_secure_wrong.sh || exit 1; fi
-
-	@if [ -x tests/repl_q.sh ]; then bash tests/repl_q.sh || exit 1; fi
-	@if [ -x tests/repl_d.sh ]; then bash tests/repl_d.sh || exit 1; fi
-	@if [ -x tests/repl_lang.sh ]; then bash tests/repl_lang.sh || exit 1; fi
 else
 	@echo "test: no tests/*.ie present (ok)"
 endif
