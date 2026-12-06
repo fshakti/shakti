@@ -212,7 +212,7 @@ inlining is recovered with LTO on the default link (see [README build](README.md
 - `//` and `%` are floor division: `x = (x // y) * y + (x % y)`, for ints and for finite floats. `x % inf` is `x` when `x` is finite and at least 0, and `inf` when `x` is finite and negative
 - A float `sum` adds in one order on a given build, so one vector sums to the same bits every run. Accelerate, NEON and a plain loop can still disagree with each other, and a sum is not promised bit-identical across platforms or thread counts
 - A bool is not a number: `True + 1` is an error
-- A list is indexed by one int, or by a `list[bool]` of the same length, which keeps the items where it is true (the same rule as a vector). Indexing a list by a list of indices is an error. A mask of another length is an error (`vector mask length mismatch`)
+- A list is indexed by one int, or by a `list[bool]` of the same length, which keeps the items where it is true (the same rule as a vector). Indexing a list by a list of indices is an error; `take(xs, indices)` gathers those items. A mask of another length is an error (`vector mask length mismatch`)
 - Storing an int into a `list[char]` wraps modulo 256
 - `union` and `outer` join tables. They are not arithmetic
 - A string escape is `\n`, `\t`, `\\`, `\'` or `\"`. Any other backslash keeps the character that follows it. `\0` in a normal string is a parse error. In `b"..."`, `\0` is a zero byte and `\xHH` is the byte for two hex digits; `len(b"a\x00bc")` is 4
@@ -369,6 +369,7 @@ Leading `@` decorates. `mmul(a, b)` multiplies matrices.
 | `append(x)` | `list`, `list[int]`, `list[float]`, `list[bool]`, `list[char]`. A table column is an error (`append: table column`) |
 | `pop()` | `list`, `list[int]`, `list[float]`, `list[bool]`, `list[char]`. A table column is an error (`pop: table column`) |
 | `keys()`, `values()` | `dict`, `table` |
+| `get(key)`, `get(key, default)` | `dict` — the value at `key`, or `None` when it is missing. `default` is returned instead, of any type. A third argument is an error (`dict.get(key[, default])`) |
 | `len()` | `list`, `str`, `ivec`, `fvec`, `bvec`, `list[char]`, `matrix[int]`, `matrix[float]`, `matrix[bool]`, `matrix[char]` |
 | `upper()`, `lower()` | `str`, `list[char]` — ASCII A–Z / a–z; other bytes are copied |
 | `strip()` | `str` — drop leading and trailing space, tab, CR, and LF |
@@ -404,6 +405,8 @@ print("abc".startswith("ab"))        # True
 | `catenate(x, y)` | Join lists, vectors, or strings. `+` on `list[int]` adds element-wise; `catenate` joins. A matrix joins by rows: with a matrix of its kind and width, or a vector of its row kind and width (one row), the result is a matrix; otherwise its rows are items of a `list`. |
 | `join(parts)` | Concatenate every part in one allocation. A list of strings is one string (`join(["ab", "cd"])` is `abcd`). A list of one vector type (`list[int]`, `list[float]`, `list[bool]`, `list[char]`) is that type. A list of lists, or a mix of sequences, is one `list` of their items. A matrix is its rows in one vector (`join([[1, 2], [3, 4]])` is `[1, 2, 3, 4]`). `join([])` is `[]`. A non-sequence item, or a size that overflows, is an error. Infix `t1 join t2 on col` is the SQL form, not this call. |
 | `x in xs` | `True` when some item of a list or vector, or row of a matrix, is `= x` (`1 in [1.0, 2.0]`, `[1, 2] in [[1, 2], [3, 4]]`); in a str, a substring or a char; in a dict, a key. A `list[int]` on the left of a `list[int]`, or of a list whose items are all ints, gives a `list[bool]`, one per item (`range(3) in [1, 2]` is `[False, True, True]`); on the left of a list with an item that isn't an int it is an error (`[1, 2] in [[1, 2], [3]]`). A `list[bool]` is never found, nor is a row of a `matrix[bool]` (`=` doesn't compare a `list[bool]`). `not in` is the negation. |
+| `group(xs)` | A dict of the distinct items of a list or vector, in the order they first appear. Each value is the `list[int]` of indices where that item occurs (`group([])` is `{}`). `len@ group(xs)` counts them. A dict, a table, or another type is `group: unsupported type`. A NaN does not match another NaN, the same way a dict key does not. |
+| `take(xs, i)` | The read side of indexing by a list of positions. `i` an int (a char counts) is that one item of a list or vector; a negative `i` counts from the end. Out of range is `index out of range`. A `list[int]` gathers those items, in that order, duplicates kept: a vector stays its type, and a list of ints, floats, bools, or chars becomes that vector. A dict of indices keeps the keys and gathers each value (`take(words, group(len@ words))` groups the words by length). `take` on a dict looks keys up (`None` when one is missing); a list of keys is those lookups, and a dict of keys maps the same way. `take` on a table selects rows and returns a table (one int, a `list[int]`, or a dict of those, which is a dict of tables). A bool mask stays on `[]`. A dict of indices that contains itself is `take: cyclic dict`. `select` / `by` are not spelled with `take`. |
 
 ```ie
 xs : 1 2 3 4 5
@@ -420,6 +423,12 @@ print(",".join(["a", "b"]))   # a,b
 m : catenate([[1, 2]], [[3, 4]])
 print(repr(m))                # [[1, 2], [3, 4]], a matrix[int]
 print(len(xs))                # 5
+words : ["foo", "bar", "foo", "baz"]
+print(group(words))                     # {"foo": [0, 2], "bar": [1], "baz": [3]}
+print(len@ group(words))                # {"foo": 2, "bar": 1, "baz": 1}
+print(take(words, group(len@ words)))   # {3: ["foo", "bar", "foo", "baz"]}
+print(take(["a", "bb", "a", "ccc"], group(len@ ["a", "bb", "a", "ccc"])))
+# {1: ["a", "a"], 2: ["bb"], 3: ["ccc"]}
 ```
 
 `xs[i:j]` is a sublist. `xs[n:]` drops the first `n` items. `xs[i:j:k]` takes every
@@ -555,6 +564,15 @@ k : ktable(a:1, b:2)
 ```
 
 Each column of `table(...)` (named arguments or a dict) is a vector, list or matrix, and all have the same length, the table's row count. Anything else (a scalar, a string, a dict, a table, None) or columns of different lengths is an error value.
+
+`d.get(key)` is `d[key]` (`None` when the key is missing). `d.get(key, default)` returns `default` instead, for a key of any kind.
+
+```ie
+words : ["foo", "bar", "foo", "baz"]
+cs : {}
+for w in words:
+    cs[w] : cs.get(w, 0) + 1
+```
 
 `for k in d` gives each key of a dict in order, and `for k, v in d` each key
 with its value. `enumerate(d)` pairs each key with its index: `[[0, "a"], [1, "b"]]`;

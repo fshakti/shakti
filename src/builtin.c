@@ -305,7 +305,7 @@ static const char *BUILTINS[] = {
     "bin","asof_sort","asof_bin","asof_index","asof_index_count",
     "parse_check",
     "sort","reverse","zip","enumerate","map","filter",
-    "table","columns","shape","head","tail","sublist","drop","catenate","join","group_sum",
+    "table","columns","shape","head","tail","sublist","drop","catenate","join","group","group_sum","take",
     "append","pop","keys","values",
     "load","save","input","readline","wait","repr","clock","timer",
     "input_get_hz","input_set_hz","input_get_x","input_get_y","input_get_wheel",
@@ -2005,6 +2005,255 @@ static void ivec_grow(V *v) {
     v->J = x_realloc(v->J, (size_t)cap * sizeof(int64_t), "ivec_append");
     v->_ht_cap = cap;
 }
+/* Items of a list or vector at ix, in that order. A list is left for v_specialize. */
+static V *take_col(V *col, const int64_t *ix, int64_t n) {
+    int64_t i;
+    if (!col) return v_err("take: unsupported type");
+    if (col->t == T_IVEC) {
+        V *r = v_ivec(n);
+        if (!r || r->t == T_ERR) return r ? r : v_err("take: out of memory");
+        if (n > 0 && !col->J) { v_free(r); return v_err("take: unsupported type"); }
+        for (i = 0; i < n; i++) r->J[i] = col->J[ix[i]];
+        return r;
+    }
+    if (col->t == T_FVEC) {
+        V *r = v_fvec(n);
+        if (!r || r->t == T_ERR) return r ? r : v_err("take: out of memory");
+        if (n > 0 && !col->F) { v_free(r); return v_err("take: unsupported type"); }
+        for (i = 0; i < n; i++) r->F[i] = col->F[ix[i]];
+        return r;
+    }
+    if (col->t == T_BVEC) {
+        V *r = v_bvec(n);
+        if (!r || r->t == T_ERR) return r ? r : v_err("take: out of memory");
+        if (n > 0 && !col->B) { v_free(r); return v_err("take: unsupported type"); }
+        for (i = 0; i < n; i++) r->B[i] = col->B[ix[i]];
+        return r;
+    }
+    if (col->t == T_CVEC) {
+        V *r = v_cvec(n);
+        if (!r || r->t == T_ERR) return r ? r : v_err("take: out of memory");
+        if (n > 0 && !col->B) { v_free(r); return v_err("take: unsupported type"); }
+        for (i = 0; i < n; i++) r->B[i] = col->B[ix[i]];
+        return r;
+    }
+    if (col->t == T_LIST) {
+        V *r = v_list(n);
+        for (i = 0; i < n; i++) {
+            V *e = col->L ? col->L[ix[i]] : NULL;
+            r->L[i] = e ? v_ref(e) : v_nil();
+        }
+        return r;
+    }
+    if (is_mat_t(col->t)) {
+        int64_t cols = mat_cols(col);
+        int64_t w = cols > 0 ? cols : 0;
+        if (col->t == T_IMAT) {
+            V *r = v_imat(n, cols);
+            if (!r || r->t == T_ERR) return r ? r : v_err("take: out of memory");
+            if (n > 0 && w > 0 && !col->J) { v_free(r); return v_err("take: unsupported type"); }
+            for (i = 0; i < n; i++)
+                if (w) memcpy(r->J + i * w, col->J + ix[i] * w, (size_t)w * sizeof(int64_t));
+            return r;
+        }
+        if (col->t == T_FMAT) {
+            V *r = v_fmat(n, cols);
+            if (!r || r->t == T_ERR) return r ? r : v_err("take: out of memory");
+            if (n > 0 && w > 0 && !col->F) { v_free(r); return v_err("take: unsupported type"); }
+            for (i = 0; i < n; i++)
+                if (w) memcpy(r->F + i * w, col->F + ix[i] * w, (size_t)w * sizeof(double));
+            return r;
+        }
+        if (col->t == T_BMAT) {
+            V *r = v_bmat(n, cols);
+            if (!r || r->t == T_ERR) return r ? r : v_err("take: out of memory");
+            if (n > 0 && w > 0 && !col->B) { v_free(r); return v_err("take: unsupported type"); }
+            for (i = 0; i < n; i++)
+                if (w) memcpy(r->B + i * w, col->B + ix[i] * w, (size_t)w);
+            return r;
+        }
+        {
+            V *r = v_cmat(n, cols);
+            if (!r || r->t == T_ERR) return r ? r : v_err("take: out of memory");
+            if (n > 0 && w > 0 && !col->B) { v_free(r); return v_err("take: unsupported type"); }
+            for (i = 0; i < n; i++)
+                if (w) memcpy(r->B + i * w, col->B + ix[i] * w, (size_t)w);
+            return r;
+        }
+    }
+    return v_err("take: unsupported type");
+}
+static V *take_gather(V *values, const int64_t *ix, int64_t n) {
+    V *r = take_col(values, ix, n);
+    if (r && r->t == T_LIST) v_specialize(r);
+    return r;
+}
+static V *take_table(V *tbl, const int64_t *ix, int64_t count) {
+    int nc = tbl->keys ? tbl->keys->n : 0;
+    int c;
+    V *data = v_list(nc);
+    V *r;
+    for (c = 0; c < nc; c++) {
+        V *col = tbl->vals && tbl->vals->L ? tbl->vals->L[c] : NULL;
+        V *got = take_col(col, ix, count);
+        if (!got || got->t == T_ERR) { v_free(data); return got ? got : v_err("take: out of memory"); }
+        data->L[c] = got;
+    }
+    r = v_table(tbl->keys, data);
+    v_free(data);
+    return r;
+}
+/* Positions into a sequence of length nlen. NULL on success; an error value otherwise. */
+static V *collect_indices(V *idx, int64_t nlen, int64_t **out, int64_t *count) {
+    int64_t n, i, *ix;
+    size_t bytes;
+    if (idx->t == T_INT || idx->t == T_CHAR) {
+        int64_t j = idx->j;
+        if (j < 0) j += nlen;
+        if (j < 0 || j >= nlen) return v_err("index out of range");
+        ix = malloc(sizeof(int64_t));
+        if (!ix) return v_err("take: out of memory");
+        ix[0] = j;
+        *out = ix;
+        *count = 1;
+        return NULL;
+    }
+    if (idx->t != T_IVEC && idx->t != T_LIST) return v_err("take: index must be an int");
+    n = idx->n > 0 ? idx->n : 0;
+    if (n && __builtin_mul_overflow((size_t)n, sizeof(int64_t), &bytes))
+        return v_err("take: out of memory");
+    ix = n ? malloc(bytes) : NULL;
+    if (n && !ix) return v_err("take: out of memory");
+    for (i = 0; i < n; i++) {
+        int64_t j;
+        if (idx->t == T_IVEC) {
+            if (!idx->J) { free(ix); return v_err("take: index must be an int"); }
+            j = idx->J[i];
+        } else {
+            V *e = idx->L ? idx->L[i] : NULL;
+            if (!e || (e->t != T_INT && e->t != T_CHAR)) {
+                free(ix);
+                return v_err("take: index must be an int");
+            }
+            j = e->j;
+        }
+        if (j < 0) j += nlen;
+        if (j < 0 || j >= nlen) { free(ix); return v_err("index out of range"); }
+        ix[i] = j;
+    }
+    *out = ix;
+    *count = n;
+    return NULL;
+}
+static V *take_dict_keys(V *d, V *keys) {
+    int64_t n = keys->n > 0 ? keys->n : 0, i;
+    V *r = v_list(n);
+    for (i = 0; i < n; i++) {
+        V *k = seq_elem(keys, i);
+        V *f = v_dict_find(d, k);
+        r->L[i] = f ? v_ref(f) : v_nil();
+        v_free(k);
+    }
+    v_specialize(r);
+    return r;
+}
+static V *take_chain[SHAKTI_CALL_MAX_DEPTH];
+static int take_sp;
+static int take_on_chain(V *d) {
+    int i;
+    for (i = 0; i < take_sp; i++) if (take_chain[i] == d) return 1;
+    return 0;
+}
+static V *take_apply(V *values, V *indices) {
+    if (!values || !indices) return v_err("take(values, indices)");
+    if (indices->t == T_DICT) {
+        V *d = v_dict_empty();
+        int64_t i;
+        int cyclic;
+        if (!indices->keys || !indices->vals) { v_free(d); return v_err("take(values, indices)"); }
+        cyclic = take_on_chain(indices);
+        if (take_sp >= SHAKTI_CALL_MAX_DEPTH || cyclic) {
+            v_free(d);
+            return v_err(cyclic ? "take: cyclic dict" : "recursion limit exceeded");
+        }
+        take_chain[take_sp++] = indices;
+        for (i = 0; i < indices->n; i++) {
+            V *got = take_apply(values, indices->vals->L[i]);
+            if (!got || got->t == T_ERR) {
+                take_sp--;
+                v_free(d);
+                return got ? got : v_err("take(values, indices)");
+            }
+            v_dict_set_key(d, indices->keys->L[i], got);
+            v_free(got);
+        }
+        take_sp--;
+        return d;
+    }
+    if (values->t == T_DICT) {
+        if (indices->t == T_LIST || is_vec_t(indices->t)) return take_dict_keys(values, indices);
+        {
+            V *f = v_dict_find(values, indices);
+            return f ? v_ref(f) : v_nil();
+        }
+    }
+    if ((indices->t == T_INT || indices->t == T_CHAR) &&
+        (values->t == T_LIST || is_vec_t(values->t))) {
+        int64_t nlen = values->n > 0 ? values->n : 0;
+        int64_t j = indices->j;
+        if (j < 0) j += nlen;
+        if (j < 0 || j >= nlen) return v_err("index out of range");
+        return seq_elem(values, j);
+    }
+    if (values->t == T_LIST || is_vec_t(values->t) || values->t == T_TABLE) {
+        int64_t nlen = values->n > 0 ? values->n : 0;
+        int64_t *ix = NULL, count = 0;
+        V *err = collect_indices(indices, nlen, &ix, &count);
+        V *r;
+        if (err) return err;
+        r = values->t == T_TABLE ? take_table(values, ix, count) : take_gather(values, ix, count);
+        free(ix);
+        return r;
+    }
+    return v_err("take: unsupported type");
+}
+static V *bi_take(V **a, int n) {
+    P(n != 2 || !a[0] || !a[1], v_err("take(values, indices)"))
+    if (a[0]->t == T_ERR) return v_ref(a[0]);
+    if (a[1]->t == T_ERR) return v_ref(a[1]);
+    return take_apply(a[0], a[1]);
+}
+static V *bi_group(V **a, int n) {
+    V *xs, *d;
+    int64_t i, len;
+    P(n < 1 || !a[0], v_err("group(values)"))
+    xs = a[0];
+    if (xs->t == T_ERR) return v_ref(xs);
+    if (xs->t != T_LIST && !is_vec_t(xs->t)) return v_err("group: unsupported type");
+    len = xs->n > 0 ? xs->n : 0;
+    d = v_dict_empty();
+    for (i = 0; i < len; i++) {
+        V *key = seq_elem(xs, i);
+        V *slot = v_dict_find(d, key);
+        if (slot) {
+            if (slot->t != T_IVEC) { v_free(key); v_free(d); return v_err("group: unsupported type"); }
+            ivec_grow(slot);
+            slot->J[slot->n++] = i;
+        } else {
+            V *ix = v_ivec(0);
+            if (!ix || ix->t == T_ERR) {
+                v_free(key); v_free(d);
+                return ix ? ix : v_err("group: out of memory");
+            }
+            ivec_grow(ix);
+            ix->J[ix->n++] = i;
+            v_dict_set_key(d, key, ix);
+            v_free(ix);
+        }
+        v_free(key);
+    }
+    return d;
+}
 /* J and L share a union, so the old buffer is copied out before the list pointer is stored. */
 static void ivec_promote(V *v) {
     int64_t n = v->n > 0 ? v->n : 0;
@@ -2696,7 +2945,7 @@ static V *bi_parse_check(V **a, int n);
 BI0(parse_check)
 BIKWE(sort) BI0(reverse) BI0(zip) BI0(enumerate)
 BIE(map) BIE(filter) BIKWE(sorted)
-BIKW(table) BI0(columns) BI0(shape) BI0(head) BI0(tail) BI0(sublist) BI0(drop) BI0(catenate) BI0(join) BI0(group_sum)
+BIKW(table) BI0(columns) BI0(shape) BI0(head) BI0(tail) BI0(sublist) BI0(drop) BI0(catenate) BI0(join) BI0(group) BI0(group_sum) BI0(take)
 BI0(append) BI0(pop) BI0(keys) BI0(values) BI0(next)
 BI0(input) BI0(readline) BI0(wait) BI0(repr)
 BI0(input_get_hz) BI0(input_set_hz)
@@ -2961,6 +3210,7 @@ static const BiEntry bi_tab[] = {
     {"graph_path", bi_w_graph_path},
     {"graph_query", bi_w_graph_query},
     {"graph_to_table", bi_w_graph_to_table},
+    {"group", bi_w_group},
     {"group_sum", bi_w_group_sum},
     {"hasattr", bi_w_hasattr},
     {"hdb_close", bi_w_hdb_close},
@@ -3234,6 +3484,7 @@ static const BiEntry bi_tab[] = {
 #endif
     {"table", bi_w_table},
     {"tail", bi_w_tail},
+    {"take", bi_w_take},
 #ifdef SHAKTI_HAVE_TALK
     {"talk_listen", bi_w_talk_listen},
     {"talk_set_locale", bi_w_talk_set_locale},
