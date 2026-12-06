@@ -1535,10 +1535,11 @@ int synth_platform_poll(int *cfg_w, int *cfg_h, int *cfg_count) {
                 utf8[0] = (char)ks;
             }
             input_hub_inject_key((int)ks, (int)ev.xkey.state, utf8, 1);
-                if (!input_own_gui()) {
+            if (!input_own_gui()) {
                 int note = (ev.xkey.state & (ShiftMask | ControlMask | Mod1Mask))
-                           ? -1 : synth_keycode_note(ev.xkey.keycode);
-                          if (note >= 0) synth_core_key_note(note, 1);
+                               ? -1
+                               : synth_keycode_note(ev.xkey.keycode);
+                if (note >= 0) synth_core_key_note(note, 1);
                 else synth_core_handle_key((int)ks, 1);
             }
         } else if (ev.type == KeyRelease) {
