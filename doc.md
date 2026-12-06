@@ -198,22 +198,24 @@ inlining is recovered with LTO on the default link (see [README build](README.md
   between two digits (`1_`, `1__0`, `1_.5` are errors)
 - `None`, `False`, zero (including `char(0)` and the zero date, time and datetime), `""`
   and empty containers (list, matrix, dict, table) are false in `if`, `while`,
-  `not`, `and`/`or`, `bool()`, `any()`, `all()` and `filter()`. A non-empty `list[bool]`
-  is true only when every item is true (`if [False]` does not run; `if [True, True]` does)
+  `not`, `and`/`or`, `bool()`, `any()`, `all()` and `filter()`. A `list[bool]`
+  used as an `if`, `while`, `not` or `assert` condition is an error. `bool()`,
+  `any()`, `all()` and `filter()` still read a non-empty `list[bool]` as true only
+  when every item is true, so `if all(mask):` folds a mask on purpose
 - An error value used as a condition, or as a statement whose result is not kept, raises,
   so `try`/`except` can catch it. Storing one (`x : abs("nope")`) keeps the value.
   `assert` raises `AssertionError`, which `try` catches. `bool` of an error is false
-- `=` of a value with a value is one bool. `=` of two equal-length lists or vectors is one bool per item (`[1, 2] = [1, 3]` is `[True, False]`), and so are `!=`, `<`, `>`, `<=` and `>=` when the items compare. `[] = []` is `True`. Lists of different lengths still compare as values (`[1] = [1, 2]` is `False`, `[1] != [1, 2]` is `True`). Ordering two lists of different lengths, or of items that do not compare, is an error
+- `=` of a value with a value is one bool, and so is `=` or `!=` of two lists or two vectors (`[1, 2] != [1, 3]` is `True`). `[] = []` is `True`. Lists of different lengths still compare as values (`[1] = [1, 2]` is `False`, `[1] != [1, 2]` is `True`). Ordering two lists, or two vectors, outside SQL is an error. Inside SQL `where`, `select`, `update` and `delete`, `=` of two equal-length columns is one bool per row (`[True, False]`), and so are `!=`, `<`, `>`, `<=` and `>=` when the items compare. A column compared with a scalar is one bool per row there and elsewhere; using that `list[bool]` as an `if` condition is an error (`if all(xs > 0):` folds it)
 - A missing dict key reads as `None`. `len` of a string is its length in bytes
 - SQL words (`select`, `from`, `where`, `update`, `delete`, and the rest of that list) are reserved
 - An integer literal that does not fit in a signed 64-bit int is a parse error. `abs` of the minimum int is that positive float
-- `//` and `%` are floor division: `x = (x // y) * y + (x % y)`, for ints and for floats
+- `//` and `%` are floor division: `x = (x // y) * y + (x % y)`, for ints and for finite floats. `x % inf` is `x` when `x` is finite and at least 0, and `inf` when `x` is finite and negative
 - A float `sum` adds in one order on a given build, so one vector sums to the same bits every run. Accelerate, NEON and a plain loop can still disagree with each other, and a sum is not promised bit-identical across platforms or thread counts
 - A bool is not a number: `True + 1` is an error
-- A list is indexed by one int. Indexing a list by a mask or by a list of indices is an error
+- A list is indexed by one int, or by a `list[bool]` of the same length, which keeps the items where it is true (the same rule as a vector). Indexing a list by a list of indices is an error; `take(xs, indices)` gathers those items. A mask of another length is an error (`vector mask length mismatch`)
 - Storing an int into a `list[char]` wraps modulo 256
 - `union` and `outer` join tables. They are not arithmetic
-- A string escape is `\n`, `\t`, `\\`, `\'` or `\"`. Any other backslash keeps the character that follows it
+- A string escape is `\n`, `\t`, `\\`, `\'` or `\"`. Any other backslash keeps the character that follows it. `\0` in a normal string is a parse error. In `b"..."`, `\0` is a zero byte and `\xHH` is the byte for two hex digits; `len(b"a\x00bc")` is 4
 - `global name` inside a function assigns that name in the root environment
 - A function with no `return` yields the value of its last statement. A binding's value is `None`
 - `len` of a `str` is its length in bytes. `repr` of a string escapes quotes, backslashes and newlines, and writes enough digits that a float reads back
@@ -226,9 +228,12 @@ inlining is recovered with LTO on the default link (see [README build](README.md
 - `0xHH` (exactly two hex digits) is `char`; `0x1234` (even length except 6/8) is `list[char]`; `0c…` is always `list[char]`; 6/8-digit or odd `0x` is `int`
 - Adding, subtracting, or multiplying a `list[char]` stays `list[char]` while every result fits in a byte. A result outside 0..255 makes the whole value `list[int]` (or `list[float]` if it does not fit in an int), the same number `char` arithmetic returns.
 - `char(n)` builds a `char` from an int (distinct from `chr`, which returns a
-  one-character `str`)
+  one-character `str`). `ord(s)` is the first byte of a non-empty `str`; an empty string or another type is an error
 - `int(x)` of a float truncates toward zero; a NaN, an infinity or a float outside the int range
   (`int(1e19)`) is an error value
+- `float(x)` converts an int, a char (its code), a bool (`True` is `1.0`), a float, or a string that is one number, surrounding whitespace aside. No argument is `0.0`. Anything else is an error. There is no `float64` or `int64` builtin: an int and a float are 64-bit, and a vector of them is `list[int]` or `list[float]`
+- `set(a, b, ...)` is a list of the arguments with duplicates dropped by `repr`, in the order they first appear. `set()` is `[]`
+- `isinstance(x, "list[int]")` and `instanceof` are the same function. A string is compared with `type(x)`. A class matches an instance of that class or a subclass. `hasattr(obj, name)` is whether a dict or a table has that key. `getattr(obj, name[, default])` reads it; a missing key is `None`, or `default` when one is passed. On another type, `hasattr` is `False` and `getattr` is `None`
 - `parse_check(src)` returns `dict(ok, error)` — syntax only, no eval
 - `assert e` and `assert e, msg` are statements: the whole expression is asserted
   (`assert [1] = [2]` fails); `assert(e, msg)` works too
@@ -362,10 +367,26 @@ Leading `@` decorates. `mmul(a, b)` multiplies matrices.
 | Method | Types |
 |--------|-------|
 | `append(x)` | `list`, `list[int]`, `list[float]`, `list[bool]`, `list[char]`. A table column is an error (`append: table column`) |
-| `pop()` | `list`, `list[int]`, `list[float]`, `list[bool]`, `list[char]`, including a table column |
+| `pop()` | `list`, `list[int]`, `list[float]`, `list[bool]`, `list[char]`. A table column is an error (`pop: table column`) |
 | `keys()`, `values()` | `dict`, `table` |
+| `get(key)`, `get(key, default)` | `dict` — the value at `key`, or `None` when it is missing. `default` is returned instead, of any type. A third argument is an error (`dict.get(key[, default])`) |
 | `len()` | `list`, `str`, `ivec`, `fvec`, `bvec`, `list[char]`, `matrix[int]`, `matrix[float]`, `matrix[bool]`, `matrix[char]` |
+| `upper()`, `lower()` | `str`, `list[char]` — ASCII A–Z / a–z; other bytes are copied |
+| `strip()` | `str` — drop leading and trailing space, tab, CR, and LF |
+| `split()` | `str` — split on space, tab, CR, LF, vertical tab, and form feed; empty pieces are dropped |
+| `split(sep)`, `split(sep, max)` | `str` — split on a literal `sep`. An empty `sep` is an error. Leading and trailing empty pieces are kept. `max` is a non-negative int: the number of cuts (`0` returns the text as one piece). Omitted, every cut is made |
+| `replace(old, new)`, `replace(old, new, count)` | `str` — non-overlapping replacement. An empty `old` is an error. `count` is a non-negative int (`0` changes nothing). Omitted, every match is replaced |
+| `startswith(prefix)`, `endswith(suffix)` | `str` — `True` when the bytes match. An empty prefix or suffix is `True` |
 | `find(substr)` | `str` — byte index of first match, or `-1` |
+| `join(parts)` | `str` — insert this string between the strings in `parts` (`",".join(["a", "b"])` is `a,b`). An empty separator concatenates. An empty `parts` is `""`. A non-string item is an error |
+
+```ie
+print("AbC".lower())                 # abc
+print("  hi\n".strip())              # hi
+print("a-b-c".split("-", 1))         # ["a", "b-c"]
+print("aaa".replace("a", "b", 2))    # bba
+print("abc".startswith("ab"))        # True
+```
 
 ## Lists
 
@@ -377,8 +398,15 @@ Leading `@` decorates. `mmul(a, b)` multiplies matrices.
 | `sublist(n, xs)` | First `n` items. A negative `n` takes from the end. |
 | `sublist([i, n], xs)` | `n` items starting at index `i` (`i` may be negative). |
 | `drop(n, xs)` | Drop the first `n` items. A negative `n` drops from the end. |
+| `sort(xs)` | A copy, sorted. An `ivec`, an `fvec`, or a `list[char]` sorts by value (a NaN sorts last). A list of numbers or strings sorts the same way; other list items are ordered by type tag. Anything else (`sort("abc")`, a `list[bool]`) is `sort: unsupported type`. The argument is left as it was. |
+| `sorted(xs)` | A copy, sorted, of an `ivec`, an `fvec`, or a list. A list of numbers or strings sorts as `sort` does; other same-type list items order by `repr`. Anything else is `sorted(list)`. |
+| `sort(xs, key: f)`, `sorted(xs, key: f)` | Order by `f` of each item (stable). `f` must be a function. A second positional argument is `sort(xs)` / `sorted(xs)`. |
+| `head(xs[, n])`, `tail(xs[, n])` | The first or last `n` items of a vector, list, or table (default 5; a negative `n` is 0). Another type is `None`. |
 | `catenate(x, y)` | Join lists, vectors, or strings. `+` on `list[int]` adds element-wise; `catenate` joins. A matrix joins by rows: with a matrix of its kind and width, or a vector of its row kind and width (one row), the result is a matrix; otherwise its rows are items of a `list`. |
+| `join(parts)` | Concatenate every part in one allocation. A list of strings is one string (`join(["ab", "cd"])` is `abcd`). A list of one vector type (`list[int]`, `list[float]`, `list[bool]`, `list[char]`) is that type. A list of lists, or a mix of sequences, is one `list` of their items. A matrix is its rows in one vector (`join([[1, 2], [3, 4]])` is `[1, 2, 3, 4]`). `join([])` is `[]`. A non-sequence item, or a size that overflows, is an error. Infix `t1 join t2 on col` is the SQL form, not this call. |
 | `x in xs` | `True` when some item of a list or vector, or row of a matrix, is `= x` (`1 in [1.0, 2.0]`, `[1, 2] in [[1, 2], [3, 4]]`); in a str, a substring or a char; in a dict, a key. A `list[int]` on the left of a `list[int]`, or of a list whose items are all ints, gives a `list[bool]`, one per item (`range(3) in [1, 2]` is `[False, True, True]`); on the left of a list with an item that isn't an int it is an error (`[1, 2] in [[1, 2], [3]]`). A `list[bool]` is never found, nor is a row of a `matrix[bool]` (`=` doesn't compare a `list[bool]`). `not in` is the negation. |
+| `group(xs)` | A dict of the distinct items of a list or vector, in the order they first appear. Each value is the `list[int]` of indices where that item occurs (`group([])` is `{}`). `len@ group(xs)` counts them. A dict, a table, or another type is `group: unsupported type`. A NaN does not match another NaN, the same way a dict key does not. |
+| `take(xs, i)` | The read side of indexing by a list of positions. `i` an int (a char counts) is that one item of a list or vector; a negative `i` counts from the end. Out of range is `index out of range`. A `list[int]` gathers those items, in that order, duplicates kept: a vector stays its type, and a list of ints, floats, bools, or chars becomes that vector. A dict of indices keeps the keys and gathers each value (`take(words, group(len@ words))` groups the words by length). `take` on a dict looks keys up (`None` when one is missing); a list of keys is those lookups, and a dict of keys maps the same way. `take` on a table selects rows and returns a table (one int, a `list[int]`, or a dict of those, which is a dict of tables). A bool mask stays on `[]`. A dict of indices that contains itself is `take: cyclic dict`. `select` / `by` are not spelled with `take`. |
 
 ```ie
 xs : 1 2 3 4 5
@@ -387,16 +415,26 @@ print(sublist(-2, xs))        # [4, 5]
 print(sublist([1, 3], xs))    # [2, 3, 4]
 print(drop(2, xs))            # [3, 4, 5]
 print(drop(-1, xs))           # [1, 2, 3, 4]
+print(sorted(["aa", "b", "ccc"], key: len))  # ["b", "aa", "ccc"]
 print(catenate(1 2, 3 4))     # [1, 2, 3, 4]
 print(catenate("ab", "cd"))   # abcd
+print(join(["ab", "cd"]))     # abcd
+print(",".join(["a", "b"]))   # a,b
 m : catenate([[1, 2]], [[3, 4]])
 print(repr(m))                # [[1, 2], [3, 4]], a matrix[int]
 print(len(xs))                # 5
+words : ["foo", "bar", "foo", "baz"]
+print(group(words))                     # {"foo": [0, 2], "bar": [1], "baz": [3]}
+print(len@ group(words))                # {"foo": 2, "bar": 1, "baz": 1}
+print(take(words, group(len@ words)))   # {3: ["foo", "bar", "foo", "baz"]}
+print(take(["a", "bb", "a", "ccc"], group(len@ ["a", "bb", "a", "ccc"])))
+# {1: ["a", "a"], 2: ["bb"], 3: ["ccc"]}
 ```
 
 `xs[i:j]` is a sublist. `xs[n:]` drops the first `n` items. `xs[i:j:k]` takes every
 `k`th item. A bound or step is an int (a char counts), or left out (or None); anything else
-is an error value (`xs[1.5:3]` is "slice bound must be an int").
+is an error value (`xs[1.5:3]` is "slice bound must be an int"). A same-length `list[bool]`
+keeps the true items: `["a", "b", "c"][[True, False, True]]` is `["a", "c"]`.
 
 ## Vectors
 
@@ -527,6 +565,15 @@ k : ktable(a:1, b:2)
 
 Each column of `table(...)` (named arguments or a dict) is a vector, list or matrix, and all have the same length, the table's row count. Anything else (a scalar, a string, a dict, a table, None) or columns of different lengths is an error value.
 
+`d.get(key)` is `d[key]` (`None` when the key is missing). `d.get(key, default)` returns `default` instead, for a key of any kind.
+
+```ie
+words : ["foo", "bar", "foo", "baz"]
+cs : {}
+for w in words:
+    cs[w] : cs.get(w, 0) + 1
+```
+
 `for k in d` gives each key of a dict in order, and `for k, v in d` each key
 with its value. `enumerate(d)` pairs each key with its index: `[[0, "a"], [1, "b"]]`;
 `map`, `filter` and `zip` take the keys too (`zip(d, [7, 8])` is `[["a", 7], ["b", 8]]`),
@@ -536,7 +583,7 @@ and `reverse(d)` is the dict with its entries in reverse order.
 
 - `read(path)`, `write(path, text)`, `readlines(path)`
 - `listdir(path)`, `walk(path)`
-- `getcwd()`, `mkdir(path)`, `getenv(name)` — `getenv` returns `None` if unset
+- `getcwd()`, `mkdir(path)`, `getenv(name)` — `getenv` returns `None` if unset. In safe mode only `SHAKTI_*` names are readable, and a name containing `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD` or `_KEY` is blocked
 - `path_join`, `path_exists`, `path_isdir`, `path_isfile`, `path_basename`,
   `path_dirname`, `path_splitext`
 - `json_loads(s)`, `json_dumps(x)` — JSON subset (no comments or trailing commas)
@@ -548,12 +595,17 @@ and `reverse(d)` is the dict with its entries in reverse order.
   integer (`0` = success; any non-zero value means failure). This is the
   `waitpid` status, not a bash 0–255 exit code — test with
   `rc = 0` / `rc != 0`. Disabled when `SHAKTI_SAFE=1` or `SHAKTI_ALLOW_EXEC=0`.
+  Outside safe mode the child inherits the parent environment. With
+  `SHAKTI_SAFE=1` and `SHAKTI_ALLOW_EXEC=1`, the child keeps only `PATH`,
+  `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`, `HOME`, `SHAKTI_*` and `XDG_RUNTIME_DIR`.
   Not available on Windows or WASM builds.
 - `subprocess()` / `load(dir_with_run, …, exec:True)` — spawn a directory `run` helper (PTY). `load` on a directory runs nothing unless `exec:True` is passed; `__dir__:` is passed only to the child's environment. Disabled when `SHAKTI_SAFE=1` or `SHAKTI_ALLOW_EXEC=0`. Untrusted `.ie` input is otherwise equivalent to an untrusted shell script; see [Security](#security).
 - Parser nesting is capped at 40; interpreter call depth defaults to 3000 (`SHAKTI_CALL_MAX_DEPTH`), and a call made when less than 128 KB plus a sixteenth of the C stack (at most 1 MB) is left is refused too ("recursion limit exceeded", on macOS and Linux, but not on stacks under 256 KB or, on Linux, with no stack limit); an expression too deep for the stack that is left raises the same error.
 
 ## Process / REPL
 
+- `clock()` and `timer()` are the same monotonic clock, in seconds, as a float.
+- `machine()` is a dict of host inventory. `os` is always there. Outside safe mode it also has `cpu`, `ram`, `gpu`, and `disks`; the values are display strings (`Operating system: …`). With `SHAKTI_SAFE=1` it sets `safe_mode` and leaves `cpu`, `gpu`, and `disks` empty.
 - REPL: `\q` or `\q N` — terminate the process with integer status (default `0`). Invalid `\q` args print `usage: \q [N]` and stay in the REPL.
 - Soft leave: type `quit` or `exit` to leave the REPL loop without forcing a non-zero status.
 - Other meta-commands: `\d` / `\help` / `help` (built-in grammar card), `\v` (vars), `\w` (names). See [REPL](#repl) under the CLI section.
@@ -589,7 +641,7 @@ untyped and casting afterwards: it parses each field once, directly into the typ
   the same float (from one digit below the smallest normal float: `5e-324`), as `123456789.125`,
   `0.1`, `1e+300`, always with a `.` or an exponent, so a float column loads back as floats, value
   for value. A whole float below 10^15 is written with all its digits and `.0` (`2.0`,
-  `100000000000000.0`); infinities and NaN as `inf`, `-inf` and `nan`.
+  `100000000000000.0`); infinities and NaN as `inf`, `-inf` and `nan` (a numeric `nan` reloads as NaN).
 - String columns: list-of-string columns write each cell as text; `None` / unsupported cell types emit an empty field.
   A string cell that would read back as a number (such as `007` or `1e3`) is written in double quotes, so
   the column reloads as strings, not as numbers.
@@ -601,16 +653,20 @@ untyped and casting afterwards: it parses each field once, directly into the typ
 
 - Header required. Each column loads as an `ivec`, an `fvec`, or a list of strings, from the fields
   it holds, after leading spaces and tabs and trailing spaces, tabs, and line breaks are taken off.
-  An `ivec` when every field that is present is digits with an optional sign (`1, 2` and `1," 2 "`
-  are ints); an `fvec` when the fields present are numeric but some are not whole (`2.0`, `1e3`).
-  Quoted text that is not a number stays text and makes the column a list of strings. An unquoted
-  cell that is not a number is the float `0.0`, so one bad cell does not turn the rest of a numeric
-  column into strings. An integer too large for an `ivec` makes its column an
-  `fvec` holding that value as a float, rather than the largest int.
-- A field that is empty, or reads `NA`, `NAN`, `NR` or `NULL` in any letter case, is missing: it does
+  A column with no schema is numeric only when at least 95% of the cells that count parse as a
+  number. Those cells are an `ivec` when every one of them is a whole number (`1`, `2`, `1` next to
+  a padded `2`), and an `fvec` when any is a float or `inf` / `-inf` (`2.0`, `1e3`). The other cells
+  in a numeric column pad as `0` or `0.0`. Otherwise the column is a list of strings, so an unquoted
+  name stays text, and so does a column that is mostly text. A quoted cell is text even when the
+  characters are digits (`"007"` reloads as `007`, not `7`), and it counts against the 95%. An
+  integer too large for an `ivec` counts as text. A schema (`load(path, schema)`) still forces each
+  named column to the prototype (`0`, `0.0`, or `""`), and a schemed float column accepts `inf`, `-inf` and `nan`.
+  A repeated header name is an error.
+- A field that is empty, or reads `NA`, `NR` or `NULL` in any letter case, is missing: it does
   not decide the column's kind. In a numeric column it pads as `0`; in a string column the text is
   kept as written. A column in which every field is missing loads as a list of those strings.
-  So a float written as `nan` by `save` reloads as the missing pad `0.0`, not as a NaN.
+  `nan` (any letter case, optional sign) is a float NaN, not a missing cell, so a float column saved as `nan` reloads as `nan`.
+  A float written as `nan` by `save` reloads as NaN. `NA`, `NR`, `NULL` and an empty field stay the missing pad.
   Empty fields (e.g. CSV `1,` or TSV `1\t`) are preserved, leading and trailing included.
 - String columns written by `save` round-trip as strings: labels reload as the same text, and a
   string that looks numeric is quoted on save (above) so it reloads as a string too.
@@ -682,7 +738,7 @@ A function that takes one row's value is applied with `@`. `=` of two columns of
 length is a `list[bool]`, one item per row, and so are `!=`, `<`, `>`, `<=` and `>=`.
 `where` keeps the rows whose item is true. A column compared with one value is one bool per
 row (`amount > 15`, `name = "ada"`). Columns of different lengths still compare as values
-(`=` is one `false`). `not` of a mask is one bool, so a per-row negation is `!=`.
+(`=` is one `false`). `not` of a `list[bool]` is an error, so a per-row negation is `!=`.
 `(lambda a,b: a=b)@` still compares a pair per row. `numbers`, `lastname` and `encode`
 below are functions the caller defines.
 
@@ -811,8 +867,8 @@ A column name in `where`, and on the right of `name: expr`, is the whole column.
 takes one row's value is applied with `@`. `=` of two columns of the same length is a `list[bool]`,
 one item per row, and so are `!=`, `<`, `>`, `<=` and `>=`. `where` keeps the rows whose item is
 true. A column compared with one value is one bool per row (`amount > 15`, `name = "ada"`).
-Columns of different lengths still compare as values (`=` is one `false`). `not` of a mask is one
-bool, so a per-row negation is `!=`. `(lambda a,b: a=b)@` still compares a pair per row.
+Columns of different lengths still compare as values (`=` is one `false`). `not` of a
+`list[bool]` is an error, so a per-row negation is `!=`. `(lambda a,b: a=b)@` still compares a pair per row.
 `numbers`, `lastname` and `encode` here are functions the caller defines:
 
 ```ie
@@ -1301,6 +1357,7 @@ Environment:
 - `SHAKTI_IPC_DIR` — the socket directory, for Unix sockets and their `.lock` files (default `$XDG_RUNTIME_DIR`, else `/tmp/shakti-<uid>`, made 0700). It must be a directory of the user's own that others can't write to (so not `/tmp` itself); otherwise `ipc.listen` and `ipc.connect` over a Unix socket are an error (`ipc: uds path too long or socket dir unsafe`). Shared memory doesn't use it (see Shared memory).
 - `SHAKTI_IPC_TRANSPORT` — default transport: `auto`, `tcp`, `uds` (or `unix`), `rdma`; any other name is an error when it is used (above)
 - `SHAKTI_IPC_ALLOW_PUBLIC=1` — allow `ipc.listen` on a non-loopback address (default: loopback/UDS only)
+- In safe mode, `ipc.connect` over TCP or RDMA refuses a private, link-local, CGNAT or otherwise non-routable address (`ipc: connect: private address blocked in safe mode`), the same set the REST client refuses. Loopback still uses a Unix socket unless `transport="tcp"`. `SHAKTI_NET_ALLOW_PRIVATE=1` allows those addresses in safe mode. Outside safe mode, `ipc.connect` does not apply that block. REST and `ws.connect` still do, in or out of safe mode. A payload that contains a zero byte is `list[char]`; a `str` send ends at the first zero.
 
 A second `ipc.listen` on a port whose Unix listener is alive is an error (`ipc: uds bind: Address already in use`), as over TCP. A Unix listener keeps `shakti-<port>.lock` beside its socket; `ipc.close` removes both while that `.lock` is still its own; a process that ends without `ipc.close` leaves both, and the next listen reuses the lock file and replaces the socket. A non-socket at the socket path is an error (`ipc: <path> exists and is not a socket`). A socket whose listener holds no `.lock` (another program's, an older shakti's, or one whose `.lock` a cleaner of the socket directory removed) is connected to once: refused means it is replaced; otherwise the port is in use, and that listener sees one closed connection; a listener that sends on it may be ended by SIGPIPE. On macOS a full queue is refused too, and each of these connections stays queued until the listener accepts, so one that is not accepting is taken over once they fill its queue (16 for a shakti listener).
 
@@ -2021,14 +2078,15 @@ iefs.save(x, "data.iefs", format:3)
 iefs.save(x, "data.iefs", sync:"none")   # "full" (default), "data", or "none"
 iefs.save(x, "data.iefs", format:3, codecs:{"t":"datetime+zstd", "px":"gorilla_f64"})
 x2 : iefs.load("data.iefs")
-x3 : iefs.map("data.iefs", pages:"thp")  # or "2m" / "1g"
+x3 : iefs.map("data.iefs", pages:"thp")  # or "2m" / "1g"; copy:True owns the bytes
 blob : iefs.dumps(x, codec:"snappy")    # list[char]
 y : iefs.loads(blob)
 print(iefs.direct_available(), iefs.uring_available(), iefs.libaio_available())
 ```
 
+- `iefs.save` with `sync:"none"` may overwrite a same-length file in place when that file has one link and safe mode is off. Any other save writes a temp file and renames it.
 - `iefs.load` / global `load("….iefs")` — full read + CRC + malloc copy.
-- `iefs.map` — `mmap` the file, skip CRC, then copy contiguous vector/matrix payloads into the process so a later rewrite or shrink of the file cannot change the value or raise SIGBUS. Compressed files require `load` / `loads`. When the file of a format-3 dict whose values are all vectors or matrices has a key name missing, not NUL-terminated, or repeated, its header, table of contents and the padding before its first value are checked against its CRC (each value counted by the CRC the table stores for it, so no value is read), so a damaged name is `iefs: checksum mismatch`, as from `load`; damage to a value, or to a name that leaves every name present and distinct, is not checked. Looking for a repeat sorts a dict's key names on each map (about 60 µs for 1000 keys), and a dict that repeats a key is checked on each map (about 0.11 ms, 0.36 ms for 1000 keys). `iefs.map(path, columns: ["b", "a"])` gives only those columns of a table, in the order named, and a name given twice gives the column twice; a format-3 dict whose values are all vectors or matrices takes `columns:` too and keeps each key once. A name not in the file is an error. A `select` from a mapped table held in a variable (`m : iefs.map("….iefs")`, then `select from m`) copies the columns it selects into memory, as a select from any table variable does (see [`sql` module](#sql-module)); `select … from "….iefs"` reads them from the mapping when it keeps every row.
+- `iefs.map` — `mmap` the file and skip CRC. Payloads stay aliases of that mapping, so a later shrink of the file can raise SIGBUS in the reader. `copy:True` copies those payloads into the process so a shrink cannot. `pages:"1g"` and `pages:"2m"` still copy the file into a huge-page arena. Compressed files require `load` / `loads`. When the file of a format-3 dict whose values are all vectors or matrices has a key name missing, not NUL-terminated, or repeated, its header, table of contents and the padding before its first value are checked against its CRC (each value counted by the CRC the table stores for it, so no value is read), so a damaged name is `iefs: checksum mismatch`, as from `load`; damage to a value, or to a name that leaves every name present and distinct, is not checked. Looking for a repeat sorts a dict's key names on each map (about 60 µs for 1000 keys), and a dict that repeats a key is checked on each map (about 0.11 ms, 0.36 ms for 1000 keys). `iefs.map(path, columns: ["b", "a"])` gives only those columns of a table, in the order named, and a name given twice gives the column twice; a format-3 dict whose values are all vectors or matrices takes `columns:` too and keeps each key once. A name not in the file is an error. A `select` from a mapped table held in a variable (`m : iefs.map("….iefs")`, then `select from m`) copies the columns it selects into memory, as a select from any table variable does (see [`sql` module](#sql-module)); `select … from "….iefs"` reads them from the mapping when it keeps every row.
 - `iefs.dumps` / `iefs.loads` — in-memory frames as `list[char]`.
 - Host codecs: `zstd`, `snappy`, plus residual `delta_i64` / `fire_i64` / `gorilla_f64` / `date` / `time` / `datetime` (v3 extents; compounds like `fire_i64+zstd`). Also interned as `compress` / `decompress`.
 - SQL `select … from "….iefs"` opens via **map**. `update … from` and `delete from` a `.iefs` path write their result back to the file; a variable holding the path keeps the path.
@@ -2134,7 +2192,7 @@ Shakti trusts the `.ie` programs it runs: a script can read and write files, use
 | Setting | Effect |
 |---------|--------|
 | `SHAKTI_SAFE=1` | No process execution (`sh`, `subprocess`, `load(dir, exec:True)`); no network (`rest`, `ws`, `server_serve`, TCP/RDMA/multicast `ipc`, `sonicpi`); file access confined to `SHAKTI_FS_ROOT`. Unix-socket and shared-memory IPC still work. |
-| `SHAKTI_FS_ROOT=<dir>` | Root for safe-mode file access (default: working directory at first use). Paths are resolved with `realpath`, so symlinks pointing outside are rejected. `path_exists` / `path_isdir` / `path_isfile` return `False` outside the root. |
+| `SHAKTI_FS_ROOT=<dir>` | Root for safe-mode file access (default: working directory at first use). Paths are resolved with `realpath`, so symlinks pointing outside are rejected. A regular file with more than one hard link is rejected. `path_exists` / `path_isdir` / `path_isfile` return `False` outside the root, and in safe mode they open the path instead of following a swapped symlink. |
 | `SHAKTI_ALLOW_NET=1` | Re-enable network in safe mode. |
 | `SHAKTI_ALLOW_EXEC=0` | Disable process execution only (files and network unaffected). |
 
@@ -2170,7 +2228,7 @@ Also: parser nesting is capped at 40 (deeper input is a parse error, "nesting to
 | `SHAKTI_REST_ALLOWED_ORIGINS` | unset | Exact Origins accepted by loopback listeners for state-changing requests and by `ws.accept`; `*` allows any. |
 | `SHAKTI_REST_READ_TIMEOUT_MS` | `10000` | Total time for `rest.read` (request line, headers and body). |
 | `SHAKTI_REST_TLS_TIMEOUT_MS` | `5000` | TLS handshake budget in `rest.accept`. |
-| `SHAKTI_NET_ALLOW_PRIVATE` | unset | `1` lets the REST client and `ws.connect` reach private / link-local / CGNAT addresses (loopback is always allowed). |
+| `SHAKTI_NET_ALLOW_PRIVATE` | unset | `1` lets the REST client and `ws.connect` reach private / link-local / CGNAT addresses (loopback is always allowed). In safe mode the same variable lets `ipc.connect` over TCP reach those addresses. Outside safe mode `ipc.connect` does not block them. |
 | `SHAKTI_CURL` | unset | Absolute path to `curl`. |
 
 - Loopback `rest.listen` servers reject non-local `Host` headers (400, blocks DNS rebinding) and non-local `Origin` on non-GET/HEAD/OPTIONS requests (403, blocks CSRF). Requests without `Origin` (curl, scripts) are unaffected.
@@ -2193,7 +2251,7 @@ Also: parser nesting is capped at 40 (deeper input is a parse error, "nesting to
 | `SHAKTI_IPC_MCAST_KEY` | unset | Authenticates multicast datagrams (HMAC-SHA256 trailer with timestamp ±60 s and replay cache; payload limit shrinks by 48 bytes). All group members must share it. Needs a TLS build. |
 | `SHAKTI_IPC_MCAST_REPLY_RATE` | `100` | Max `ipc.reply` per second to one reply-to address (global cap 10×); `0` disables. |
 
-- With `SHAKTI_IPC_TOKEN` set, every socket frame after the handshake carries a sequence number and HMAC-SHA256 trailer (session key derived from the handshake nonces): injected, tampered, replayed, or reordered frames are rejected and the connection is dropped. Non-loopback TCP binds also require TLS (`SHAKTI_TLS_CERT` / `SHAKTI_TLS_KEY`) unless `SHAKTI_IPC_ALLOW_PLAINTEXT=1`; clients wrap TLS for non-loopback connects (skip verification only with `SHAKTI_IPC_TLS_INSECURE=1`). Without a token, IPC has no peer authentication — loopback/UDS or trusted networks only. Correlation IDs are drawn fresh from the OS RNG per request.
+- With `SHAKTI_IPC_TOKEN` set, every socket frame after the handshake carries a sequence number and HMAC-SHA256 trailer (session key derived from the handshake nonces, with the sender's role in the MAC): injected, tampered, replayed, reordered, or reflected frames are rejected and the connection is dropped. Non-loopback TCP binds also require TLS (`SHAKTI_TLS_CERT` / `SHAKTI_TLS_KEY`) unless `SHAKTI_IPC_ALLOW_PLAINTEXT=1`; clients wrap TLS for non-loopback connects (skip verification only with `SHAKTI_IPC_TLS_INSECURE=1`). Without a token, IPC has no peer authentication — loopback/UDS or trusted networks only. Correlation IDs are drawn fresh from the OS RNG per request.
 - `ipc.join` accepts only datagrams addressed to the joined group (on Linux the socket binds to the group); unicast to the port is dropped. A full reply-to table evicts the oldest entry; `ipc.reply` refuses multicast, broadcast, unspecified and port-0 destinations.
 - Shared memory: on Linux segments are named `shakti_ipc_<euid>_<name>`; attach refuses segments owned by another user, group/world-accessible, or smaller than the header. Sharing a channel between users is not supported.
 - `/tmp/shakti-<uid>` (the Unix-socket directory when neither `SHAKTI_IPC_DIR` nor `XDG_RUNTIME_DIR` is set, and always the directory of shared-memory lock files) must be a real directory owned by the user with no group/other permissions. A socket directory named by `SHAKTI_IPC_DIR` or `XDG_RUNTIME_DIR` must be the user's and not writable by group or others.

@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <ctype.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -54,16 +55,6 @@
 #define WIN32_LEAN_AND_MEAN 1
 #endif
 #endif
-static int cmp_i64(const void *a, const void *b) {
-    int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
-    return (x > y) - (x < y);
-}
-static int cmp_f64(const void *a, const void *b) {
-    double x = *(const double *)a, y = *(const double *)b;
-    int xn = x != x, yn = y != y;
-    if (xn || yn) return xn - yn; /* NaN sorts after numbers */
-    return (x > y) - (x < y);
-}
 extern const char *type_name(int t);
 extern Node *fn_ast[];
 extern V *eval(Node *n, Env *e);
@@ -419,23 +410,48 @@ V *bi_path_join(V **a, in) {
     free(o);
     return r;
 }
+/* In safe mode, open the path and check the descriptor. stat() after the name check can describe an object swapped in outside the root. */
+static int path_probe(const char *path, struct stat *sb) {
+#if defined(_WIN32) || defined(__MINGW32__) || defined(__MINGW64__)
+    return stat(path, sb);
+#else
+    int fd;
+    char ferr[512];
+    if (!shakti_safe_mode()) return stat(path, sb);
+    fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) {
+        if (errno == ELOOP) return lstat(path, sb);
+        return -1;
+    }
+    if (shakti_fs_check_fd(fd, 0, ferr, sizeof ferr) != 0) {
+        close(fd);
+        return -1;
+    }
+    if (fstat(fd, sb) != 0) {
+        close(fd);
+        return -1;
+    }
+    close(fd);
+    return 0;
+#endif
+}
 V *bi_path_exists(V **a, in) {
     P(n < 1 || a[0]->t != T_STR,v_err("path_exists"))
     FS_GUARD_BOOL(a[0]->s);
     struct stat sb;
-    return v_bool(stat(a[0]->s, &sb) == 0);
+    return v_bool(path_probe(a[0]->s, &sb) == 0);
 }
 V *bi_path_isdir(V **a, in) {
     P(n < 1 || a[0]->t != T_STR,v_err("path_isdir"))
     FS_GUARD_BOOL(a[0]->s);
     struct stat sb;
-    return v_bool(stat(a[0]->s, &sb) == 0 && S_ISDIR(sb.st_mode));
+    return v_bool(path_probe(a[0]->s, &sb) == 0 && S_ISDIR(sb.st_mode));
 }
 V *bi_path_isfile(V **a, in) {
     P(n < 1 || a[0]->t != T_STR,v_err("path_isfile"))
     FS_GUARD_BOOL(a[0]->s);
     struct stat sb;
-    return v_bool(stat(a[0]->s, &sb) == 0 && S_ISREG(sb.st_mode));
+    return v_bool(path_probe(a[0]->s, &sb) == 0 && S_ISREG(sb.st_mode));
 }
 V *bi_path_basename(V **a, in) {
     P(n < 1 || a[0]->t != T_STR,v_err("path_basename"))
@@ -518,11 +534,27 @@ V *bi_mkdir(V **a, in) {
 #endif
     return v_nil();
 }
+static int env_has_token(const char *s, const char *tok) {
+    size_t n = strlen(tok);
+    for (const char *p = s; *p; p++) {
+        size_t i = 0;
+        while (i < n && p[i] && tolower((unsigned char)p[i]) == tok[i]) i++;
+        if (i == n) return 1;
+    }
+    return 0;
+}
+static int env_name_secret(const char *s) {
+    return env_has_token(s, "token") || env_has_token(s, "secret") ||
+           env_has_token(s, "password") || env_has_token(s, "passwd") ||
+           env_has_token(s, "_key") || env_has_token(s, "apikey") ||
+           env_has_token(s, "auth");
+}
 V *bi_getenv(V **a, in) {
     P(n < 1 || a[0]->t != T_STR,v_err("getenv"))
     /* Safe mode: the host environment carries secrets (tokens, keys).
-     * Only Shakti's own configuration variables stay readable. */
-    if (shakti_safe_mode() && strncmp(a[0]->s, "SHAKTI_", 7) != 0)
+     * Shakti's own configuration stays readable, except names that hold a secret. */
+    if (shakti_safe_mode() &&
+        (strncmp(a[0]->s, "SHAKTI_", 7) != 0 || env_name_secret(a[0]->s)))
         return v_err("getenv: blocked in safe mode (only SHAKTI_* variables)");
     const char *v = getenv(a[0]->s);
     return v ? v_str(v) : v_nil();
@@ -546,16 +578,23 @@ static int shakti_run_shell(const char *cmd) {
     if (!cmd) return -1;
     pid_t pid = 0;
     char *argv[] = {"/bin/sh", "-c", (char *)cmd, NULL};
-    int envn = 0, ek = 0;
-    char **envp;
-    for (char **e = environ; e && *e; e++) envn++;
-    envp = malloc((size_t)(envn + 1) * sizeof(char *));
-    if (!envp) return -1;
-    for (char **e = environ; e && *e; e++)
-        if (sh_env_keep(*e)) envp[ek++] = *e;
-    envp[ek] = NULL;
+    /* Outside safe mode the child inherits the parent environment, so git, make
+     * and cloud CLIs still see USER, TERM and SSH_AUTH_SOCK. Safe mode keeps
+     * the allowlist below. */
+    char **envp = environ;
+    char **owned = NULL;
+    if (shakti_safe_mode()) {
+        int envn = 0, ek = 0;
+        for (char **e = environ; e && *e; e++) envn++;
+        owned = malloc((size_t)(envn + 1) * sizeof(char *));
+        if (!owned) return -1;
+        for (char **e = environ; e && *e; e++)
+            if (sh_env_keep(*e)) owned[ek++] = *e;
+        owned[ek] = NULL;
+        envp = owned;
+    }
     int rc = posix_spawn(&pid, "/bin/sh", NULL, NULL, argv, envp);
-    free(envp);
+    free(owned);
     if (rc != 0) return -1;
     int status = 0;
     if (waitpid(pid, &status, 0) < 0) return -1;
@@ -841,46 +880,6 @@ V *bi_json_dump(V **a, in) {
     V *p[2] = {a[1], s};
     V *r = bi_fwrite(p, 2);
     v_free(s);
-    return r;
-}
-static int v_cmp_repr(V *a, V *b) {
-    char *ra = v_repr(a), *rb = v_repr(b);
-    int c = strcmp(ra ? ra : "", rb ? rb : "");
-    free(ra);
-    free(rb);
-    return c;
-}
-static int cmp_vptr(const void *a, const void *b) {
-    V *x = *(V *const *)a, *y = *(V *const *)b;
-    if (!x || !y) return (x != NULL) - (y != NULL);
-    if ((x->t == T_INT || x->t == T_FLOAT) && (y->t == T_INT || y->t == T_FLOAT)) {
-        double dx = x->t == T_INT ? (double)x->j : x->f;
-        double dy = y->t == T_INT ? (double)y->j : y->f;
-        int xn = dx != dx, yn = dy != dy;
-        if (xn || yn) return xn - yn;
-        return (dx > dy) - (dx < dy);
-    }
-    if (x->t == T_STR && y->t == T_STR) return strcmp(x->s ? x->s : "", y->s ? y->s : "");
-    if (x->t != y->t) return (x->t > y->t) - (x->t < y->t);
-    return v_cmp_repr(x, y);
-}
-V *bi_sorted(V **a, in, V **kwn, V **kwv, int nkw, Env *e) {
-    (void)kwn;
-    (void)kwv;
-    (void)nkw;
-    (void)e;
-    P(n < 1,v_list(0))
-    if (a[0]->t == T_IVEC || a[0]->t == T_FVEC) {
-        V*x=v_copy(a[0]);
-        if(x->t==T_IVEC)
-            qsort(x->J, (size_t)x->n, sizeof(int64_t), cmp_i64);
-        else
-            qsort(x->F, (size_t)x->n, sizeof(double), cmp_f64);
-        return x;
-    }
-    P(a[0]->t != T_LIST,v_err("sorted(list)"))
-    V *r = v_copy(a[0]);
-    qsort(r->L, (size_t)r->n, sizeof(V *), cmp_vptr);
     return r;
 }
 /* any(xs) and all(xs) of one list or vector test its items, as Python's do; with several

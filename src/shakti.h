@@ -114,7 +114,7 @@ struct Env {
 enum {
     V_OWNER_MALLOC = 0,   /* free() buffers in v_free (default) */
     V_OWNER_MAP_ALIAS,    /* buffers alias an IefsMapRegion; munmap via map_reg */
-    V_OWNER_TABLE,        /* malloc-owned table column; append cannot grow it; pop shortens this column only */
+    V_OWNER_TABLE,        /* malloc-owned table column; append and pop refuse */
     V_OWNER_MODULE        /* dict whose map_reg is the Env* its functions close over */
 };
 
@@ -395,6 +395,8 @@ static inline int timeout_ms_arg(const V *v, int *ms) {
 V *mat_matmul(V *a, V *b);
 V *v_mat_row(V *m, int64_t row);
 V *v_list(int64_t n);
+/* NULL when n is out of range or the pointer array cannot be allocated. */
+V *v_list_try(int64_t n);
 void v_specialize(V *v);
 void v_list_append(V *v, V *item);
 /* If *p is a shared list, replace it with a shallow clone and drop our ref. */

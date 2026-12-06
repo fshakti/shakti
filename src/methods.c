@@ -7,7 +7,8 @@ V*method_call(V*o,const g0*m,V**a,in,Env*e){
  P(!strcmp(m,"append")&&(o->t==T_LIST||o->t==T_IVEC||o->t==T_FVEC||o->t==T_BVEC||o->t==T_CVEC),builtin_call("append",(V*[]){o,a[0]},2,NULL,NULL,0,e))
  P(!strcmp(m,"pop")&&(o->t==T_LIST||o->t==T_IVEC||o->t==T_FVEC||o->t==T_BVEC||o->t==T_CVEC),builtin_call("pop",(V*[]){o},1,NULL,NULL,0,e))
  P(!strcmp(m,"get")&&o->t==T_DICT&&n<1,v_nil())
- P(!strcmp(m,"get")&&o->t==T_DICT,({V*f=v_dict_find(o,a[0]); f?v_ref(f):v_nil();}))
+ P(!strcmp(m,"get")&&o->t==T_DICT&&n>2,v_err("dict.get(key[, default])"))
+ P(!strcmp(m,"get")&&o->t==T_DICT,({V*f=v_dict_find(o,a[0]); f?v_ref(f):(n>1?v_ref(a[1]):v_nil());}))
  P(!strcmp(m,"keys")&&(o->t==T_DICT||o->t==T_TABLE),builtin_call("keys",(V*[]){o},1,NULL,NULL,0,e))
  P(!strcmp(m,"values")&&(o->t==T_DICT||o->t==T_TABLE),builtin_call("values",(V*[]){o},1,NULL,NULL,0,e))
  P(!strcmp(m,"len")&&(o->t==T_LIST||o->t==T_STR||o->t==T_IVEC||o->t==T_FVEC||o->t==T_BVEC||o->t==T_CVEC||o->t==T_IMAT||o->t==T_FMAT||o->t==T_BMAT||o->t==T_CMAT),builtin_call("len",(V*[]){o},1,NULL,NULL,0,e))
@@ -113,5 +114,35 @@ V*method_call(V*o,const g0*m,V**a,in,Env*e){
   if(rc<0)return v_err("str.replace: out of memory");
   if(rc==0)return v_ref(o);
   return out;
+ }
+ if(o->t==T_STR&&!strcmp(m,"join")){
+  const g0*sep=o->s?o->s:"";
+  int64_t sepn=(int64_t)strlen(sep),total=0,i;
+  char*buf,*w;
+  V*parts;
+  if(n<1||!a[0]||a[0]->t!=T_LIST)return v_err("str.join(parts)");
+  parts=a[0];
+  if(parts->n>0&&!parts->L)return v_err("str.join(parts)");
+  for(i=0;i<parts->n;i++){
+   V*p=parts->L[i];
+   int64_t ln;
+   if(!p||p->t!=T_STR)return p&&p->t==T_ERR?v_ref(p):v_err("str.join(parts)");
+   ln=p->s?(int64_t)strlen(p->s):0;
+   if(i>0&&__builtin_add_overflow(total,sepn,&total))return v_err("str.join: too large");
+   if(__builtin_add_overflow(total,ln,&total)||total<0)return v_err("str.join: too large");
+  }
+  if(parts->n==0)return v_str("");
+  if((uint64_t)total>SIZE_MAX-1)return v_err("str.join: too large");
+  buf=malloc((size_t)total+1);
+  if(!buf)return v_err("str.join: out of memory");
+  w=buf;
+  for(i=0;i<parts->n;i++){
+   V*p=parts->L[i];
+   int64_t ln=p->s?(int64_t)strlen(p->s):0;
+   if(i>0&&sepn){memcpy(w,sep,(size_t)sepn);w+=sepn;}
+   if(ln){memcpy(w,p->s,(size_t)ln);w+=ln;}
+  }
+  *w=0;
+  return v_str_take(buf);
  }
  return v_errf("method '%s' for type %s",m,type_name(o->t));}

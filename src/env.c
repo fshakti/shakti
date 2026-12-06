@@ -668,31 +668,39 @@ int env_save(Env *e, const char *path) {
     if (ok && fflush(fp) != 0) ok = 0;
     if (fclose(fp) != 0) ok = 0;
     if (!ok) { free(mem); return 0; }
-    struct stat sb;
+    /* In place only when the opened file has one link and safe mode is off.
+     * Otherwise write a temp file and rename it over the path. */
     int placed = 0;
-    if (stat(path, &sb) == 0 && S_ISREG(sb.st_mode) && sb.st_size == (off_t)memlen) {
+    if (!shakti_safe_mode()) {
         int fd = open(path, O_WRONLY | O_NOFOLLOW | O_CLOEXEC);
         if (fd >= 0) {
-            char ferr[128];
-            if (shakti_fs_check_fd(fd, 1, ferr, sizeof ferr) != 0) {
+            struct stat sb;
+            int inplace = fstat(fd, &sb) == 0 && S_ISREG(sb.st_mode) && sb.st_nlink == 1 &&
+                          sb.st_size == (off_t)memlen;
+            if (!inplace) {
                 close(fd);
-                free(mem);
-                return 0;
-            }
-            size_t off = 0;
-            int wok = 1;
-            while (off < memlen) {
-                ssize_t w = write(fd, mem + off, memlen - off);
-                if (w < 0) {
-                    if (errno == EINTR) continue;
-                    wok = 0;
-                    break;
+            } else {
+                char ferr[128];
+                if (shakti_fs_check_fd(fd, 1, ferr, sizeof ferr) != 0) {
+                    close(fd);
+                    free(mem);
+                    return 0;
                 }
-                if (w == 0) { wok = 0; break; }
-                off += (size_t)w;
+                size_t off = 0;
+                int wok = 1;
+                while (off < memlen) {
+                    ssize_t w = write(fd, mem + off, memlen - off);
+                    if (w < 0) {
+                        if (errno == EINTR) continue;
+                        wok = 0;
+                        break;
+                    }
+                    if (w == 0) { wok = 0; break; }
+                    off += (size_t)w;
+                }
+                if (wok && close(fd) == 0) placed = 1;
+                else if (!wok) close(fd);
             }
-            if (wok && close(fd) == 0) placed = 1;
-            else if (!wok) close(fd);
         }
     }
     if (!placed) {
@@ -704,6 +712,12 @@ int env_save(Env *e, const char *path) {
         if (shakti_fs_check(tmp, 1, ferr, sizeof ferr) != 0) { free(mem); return 0; }
         int fd = open(tmp, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
         if (fd < 0) { free(mem); return 0; }
+        if (shakti_fs_check_fd(fd, 1, ferr, sizeof ferr) != 0) {
+            close(fd);
+            unlink(tmp);
+            free(mem);
+            return 0;
+        }
         size_t off = 0;
         int wok = 1;
         while (off < memlen) {
@@ -893,6 +907,14 @@ int shakti_fs_check_fd(int fd, int write, char *err, size_t err_cap) {
             snprintf(err, err_cap, "safe mode: %s outside SHAKTI_FS_ROOT", write ? "write" : "read");
         return -1;
     }
+    {
+        struct stat sb;
+        /* A second name for this inode can live outside the root. F_GETPATH only reports the name we opened. */
+        if (fstat(fd, &sb) == 0 && S_ISREG(sb.st_mode) && sb.st_nlink > 1) {
+            if (err && err_cap) snprintf(err, err_cap, "safe mode: hard link");
+            return -1;
+        }
+    }
     return 0;
 #endif
 }
@@ -916,18 +938,29 @@ FILE *shakti_fs_create(const char *path, char *err, size_t err_cap) {
     if (!fp && err && err_cap) snprintf(err, err_cap, "%s", strerror(errno));
     return fp;
 #else
-    int fd = open(path, O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC | (safe ? 0 : O_TRUNC), 0666);
+    int created = 0;
+    int fd;
+    if (safe) {
+        fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0666);
+        if (fd >= 0) created = 1;
+        else if (errno == EEXIST)
+            fd = open(path, O_WRONLY | O_NOFOLLOW | O_CLOEXEC);
+    } else {
+        fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0666);
+    }
     if (fd < 0) {
         if (err && err_cap) snprintf(err, err_cap, "%s", strerror(errno));
         return NULL;
     }
     if (safe && shakti_fs_check_fd(fd, 1, err, err_cap) != 0) {
         close(fd);
+        if (created) unlink(path);
         return NULL;
     }
     if (safe && ftruncate(fd, 0) != 0) {
         int e = errno;
         close(fd);
+        if (created) unlink(path);
         if (err && err_cap) snprintf(err, err_cap, "%s", strerror(e));
         return NULL;
     }
@@ -935,6 +968,7 @@ FILE *shakti_fs_create(const char *path, char *err, size_t err_cap) {
     if (!fp) {
         if (err && err_cap) snprintf(err, err_cap, "%s", strerror(errno));
         close(fd);
+        if (created) unlink(path);
         return NULL;
     }
     return fp;
