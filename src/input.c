@@ -117,6 +117,7 @@ void input_hub_init(void) {
     static int done;
     if (done) return;
     done = 1;
+    atexit(input_hub_shutdown);
     memset(&g_in, 0, sizeof g_in);
     g_in.hz = 60;
     qwerty_build();
