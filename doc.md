@@ -86,7 +86,7 @@ Copy a section into its own file if you need to run it alone (for example IPC se
 | `import pdf` | `pdf_demo.ie` | PDF 1.4 write/read |
 | `import midi` | `midi_demo.ie` | ALSA / CoreMIDI I/O |
 | `import iefs` | `iefs_demo.ie` | Durable `.iefs` save / load / map |
-| `import talk` | `talk_demo.ie` | Speech-to-text (macOS) |
+| `import talk` | `talk_demo.ie` | Speech-to-text (macOS Speech, Linux ALSA + whisper) |
 | `import ipc` | `ipc_echo.ie` | UDS echo server |
 | `import ipc` | `ipc_echo_client.ie` | Client for `ipc_echo.ie` |
 | `import ipc` | `ipc_sync.ie` | UDS req/rep server (`recv_req` + `reply`) ([`examples/ipc_sync.ie`](examples/ipc_sync.ie)) |
@@ -2141,11 +2141,13 @@ HTTP Content-Type: `application/x-hld` (see `import rest` helpers).
 
 ---
 
-# `talk` module (macOS)
+# `talk` module
 
-Speech-to-text from the microphone. Built by default on macOS (`SHAKTI_TALK=1`).
+Speech-to-text from the microphone. Built by default on macOS, and on Linux when the ALSA headers are present (`SHAKTI_TALK=1`).
 
-Grant **Microphone** and **Speech Recognition** to your terminal in System Settings.
+On macOS, capture uses AudioQueue and transcription uses Speech. Grant **Microphone** and **Speech Recognition** to your terminal in System Settings.
+
+On Linux, capture uses ALSA (`default`, 16 kHz mono). Transcription runs the `whisper` program: `SHAKTI_TALK_CMD` if it is an absolute path of an executable, otherwise `/usr/bin/whisper`, `/usr/local/bin/whisper`, or `/opt/homebrew/bin/whisper`. The language passed to `whisper` is the locale's language subtag (`en` from `en-US`). With no such program, `talk.listen` reports that the recognizer was not found and does not open the microphone. Safe mode (`SHAKTI_SAFE=1` or `SHAKTI_ALLOW_EXEC=0`) refuses the call and does not run a program.
 
 Build from the repo root (`make prod`; see [README](README.md)), then:
 
@@ -2168,7 +2170,7 @@ print(text)
 
 Or `talk(2)` as shorthand for `talk.listen(2)`.
 
-Default locale: `en-US`. Override with `export SHAKTI_TALK_LOCALE=en-GB` or `talk.set_locale("en-GB")`.
+Default locale: `en-US`. Override with `export SHAKTI_TALK_LOCALE=en-GB` or `talk.set_locale("en-GB")`. On Linux, `SHAKTI_TALK_CMD` selects the recognizer program.
 
 ## API
 
@@ -2271,7 +2273,7 @@ The standalone `shakti` binary has **no vendored C libraries** in the published 
 | Library | Purpose | Platform |
 |---------|---------|----------|
 | libexpat | XML table loading (`load("file.xml")`) | Linux, macOS |
-| libX11, libasound | GFX + synth UI | Linux |
+| libX11, libasound | GFX, synth UI, and `import talk` capture | Linux |
 | Cocoa, Core Audio, Core Foundation | GFX + synth UI | macOS |
 | Speech, AVFoundation | `import talk` | macOS |
 | librdmacm, libibverbs | Optional RDMA IPC | Linux (when dev headers present) |
@@ -2284,7 +2286,7 @@ The standalone `shakti` binary has **no vendored C libraries** in the published 
 | libomp | OpenMP (`brew install libomp`) | macOS |
 | libpthread, libm, librt, libdl | Runtime | Linux |
 
-`import rest` runs `curl` for HTTP client requests (not linked at build time). It is looked up at `SHAKTI_CURL` (absolute path) or `/usr/bin`, `/usr/local/bin`, `/opt/homebrew/bin`, `/bin` — never via `PATH` — and run with `-q` and a minimal environment. The in-process HTTP server uses BSD sockets; TLS uses OpenSSL when `SHAKTI_TLS=1`.
+`import rest` runs `curl` for HTTP client requests (not linked at build time). It is looked up at `SHAKTI_CURL` (absolute path) or `/usr/bin`, `/usr/local/bin`, `/opt/homebrew/bin`, `/bin` — never via `PATH` — and run with `-q` and a minimal environment. The in-process HTTP server uses BSD sockets; TLS uses OpenSSL when `SHAKTI_TLS=1`. On Linux, `import talk` runs `whisper` the same way (`SHAKTI_TALK_CMD`, or `/usr/bin/whisper`, `/usr/local/bin/whisper`, `/opt/homebrew/bin/whisper`). That program is not linked.
 
 Disable optional components at build time: `SHAKTI_GFX=0`, `SHAKTI_SYNTH=0`, `SHAKTI_DSP=0`, `SHAKTI_STEM=0`, `SHAKTI_SONICPI=0`, `SHAKTI_PDF=0`, `SHAKTI_MIDI=0`, `SHAKTI_IEFS=0`, `SHAKTI_TALK=0`, `SHAKTI_IPC=0`, `SHAKTI_RDMA=0`, `SHAKTI_TLS=0`, `SHAKTI_WS=0`, `SHAKTI_SERVER=0`.
 

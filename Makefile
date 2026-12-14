@@ -169,18 +169,26 @@ endif
 
 ifeq ($(UNAME_S),Darwin)
   SHAKTI_TALK ?= 1
+else ifeq ($(UNAME_S),Linux)
+  ifneq ($(wildcard /usr/include/alsa/asoundlib.h),)
+    SHAKTI_TALK ?= 1
+  else
+    SHAKTI_TALK ?= 0
+  endif
 else
   SHAKTI_TALK ?= 0
 endif
 
 ifeq ($(SHAKTI_TALK),1)
   CFLAGS += -DSHAKTI_HAVE_TALK=1
-  TALK_LDFLAGS := -framework AVFoundation -framework AudioToolbox -framework Foundation -framework Speech
-  OBJC ?= clang
-  TALK_OBJC_FLAGS := -x objective-c -O2 -g -Wall -std=gnu11 -fobjc-arc -DSHAKTI_HAVE_TALK=1 \
+  ifeq ($(UNAME_S),Darwin)
+    TALK_LDFLAGS := -framework AVFoundation -framework AudioToolbox -framework Foundation -framework Speech
+    OBJC ?= clang
+    TALK_OBJC_FLAGS := -x objective-c -O2 -g -Wall -std=gnu11 -fobjc-arc -DSHAKTI_HAVE_TALK=1 \
 	-I$(BUILD) -Isrc
-  ifeq ($(SHAKTI_USE_ACCELERATE),1)
-    TALK_OBJC_FLAGS += -DSHAKTI_USE_ACCELERATE=1
+    ifeq ($(SHAKTI_USE_ACCELERATE),1)
+      TALK_OBJC_FLAGS += -DSHAKTI_USE_ACCELERATE=1
+    endif
   endif
 endif
 
@@ -350,7 +358,11 @@ $(BUILD)/shakti_version.h: src/VERSION
 
 ifeq ($(SHAKTI_TALK),1)
 $(BUILD)/talk.o: src/talk.c src/shakti.h src/a.h $(BUILD)/shakti_version.h | $(BUILD)
+ifeq ($(UNAME_S),Darwin)
 	$(OBJC) $(TALK_OBJC_FLAGS) -c -o $@ src/talk.c
+else
+	$(CC) $(CFLAGS) -c -o $@ src/talk.c
+endif
 endif
 
 ifeq ($(SHAKTI_SYNTH),1)

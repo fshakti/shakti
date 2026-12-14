@@ -955,7 +955,7 @@ print("direct_available:", iefs.direct_available())
 # =============================================================================
 # talk_demo.ie
 # =============================================================================
-# Speech-to-text demo (macOS only; requires microphone + Speech Recognition permission).
+# Speech-to-text demo (macOS Speech, or Linux ALSA + a whisper binary).
 #   export SHAKTI_LIB=$PWD/lib
 #   ./shakti examples/example.ie  # section: talk_demo.ie
 

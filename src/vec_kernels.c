@@ -44,6 +44,34 @@ static inline int isl_vec_omp_threads(int64_t ne) {
 static inline int isl_vec_omp_threads(int64_t ne) { (void)ne; return 1; }
 #endif
 
+#if defined(__x86_64__)
+static double sum_f64_sse(const double *d, int64_t n) {
+    __m128d acc = _mm_setzero_pd();
+    int64_t i = 0;
+    for (; i + 2 <= n; i += 2)
+        acc = _mm_add_pd(acc, _mm_loadu_pd(d + i));
+    {
+        __m128d h = _mm_unpackhi_pd(acc, acc);
+        double r = _mm_cvtsd_f64(_mm_add_sd(acc, h));
+        for (; i < n; i++) r += d[i];
+        return r;
+    }
+}
+
+static double dot_f64_sse(const double *a, const double *b, int64_t n) {
+    __m128d acc = _mm_setzero_pd();
+    int64_t i = 0;
+    for (; i + 2 <= n; i += 2)
+        acc = _mm_add_pd(acc, _mm_mul_pd(_mm_loadu_pd(a + i), _mm_loadu_pd(b + i)));
+    {
+        __m128d h = _mm_unpackhi_pd(acc, acc);
+        double r = _mm_cvtsd_f64(_mm_add_sd(acc, h));
+        for (; i < n; i++) r += a[i] * b[i];
+        return r;
+    }
+}
+#endif
+
 #if defined(__aarch64__)
 static double sum_f64_neon(const double *d, int64_t n) {
     float64x2_t acc = vdupq_n_f64(0);
@@ -78,6 +106,9 @@ double shakti_sum_f64(const double *d, int64_t n) {
 #if defined(__aarch64__)
     /* One order on every run. A threaded reduction changed the bits from run to run. */
     return sum_f64_neon(d, n);
+#elif defined(__x86_64__)
+    /* One order on every run. A threaded reduction changed the bits from run to run. */
+    return sum_f64_sse(d, n);
 #else
     double r = 0;
     for (int64_t i = 0; i < n; i++) r += d[i];
@@ -283,6 +314,17 @@ double shakti_dot_f64(const double *a, const double *b, int64_t n) {
         return r;
     }
     return dot_f64_neon(a, b, n);
+#elif defined(__x86_64__)
+    if (n >= ISL_OMP_VEC_MIN) {
+        double r = 0;
+#ifdef _OPENMP
+        int nt = isl_vec_omp_threads(n);
+        #pragma omp parallel for reduction(+:r) if (n >= ISL_OMP_VEC_MIN) num_threads(nt)
+#endif
+        for (int64_t i = 0; i < n; i++) r += a[i] * b[i];
+        return r;
+    }
+    return dot_f64_sse(a, b, n);
 #else
     double r = 0;
 #ifdef _OPENMP

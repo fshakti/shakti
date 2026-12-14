@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-# talk — microphone speech-to-text (macOS, homemade C module in src/talk.c)
+# talk — microphone speech-to-text (macOS Speech, or Linux ALSA + whisper)
 # Requires shakti built with SHAKTI_TALK:1. Optional: SHAKTI_TALK_LOCALE:en-US
+# Linux transcription: SHAKTI_TALK_CMD or /usr/bin/whisper, /usr/local/bin/whisper.
 #
 #   import talk
 #   talk(2)              # listen; stop on 2s silence, Enter, or left-click

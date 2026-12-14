@@ -134,6 +134,14 @@ static int probe_each_verb_at(Lexer *probe) {
     }
     return lex_peek(probe).type == T_AT_;
 }
+/* A copied lexer that is the first to scan a string owns a new scratch buffer.
+ * The parent still has NULL, so dropping the copy must free that buffer. */
+static void drop_probe_text(Lexer *probe, const Lexer *owner) {
+    if (probe->text && probe->text != owner->text) {
+        free(probe->text);
+        probe->text = NULL;
+    }
+}
 static int peek_each_verb_probe(Lexer *l) {
     int t = lex_peek(l).type;
     if (t != T_NAME_ && t != T_LPAREN_) return 0;
@@ -141,6 +149,7 @@ static int peek_each_verb_probe(Lexer *l) {
     Lexer probe = *l;
     int r = probe_each_verb_at(&probe);
     lex_release(&probe, mark);
+    drop_probe_text(&probe, l);
     return r;
 }
 
@@ -174,6 +183,7 @@ static int peek_paren_lambda_each(Lexer *l) {
     Lexer probe = *l;
     int lam = lex_next(&probe).type == T_LPAREN_ && lex_peek(&probe).type == T_LAMBDA_;
     lex_release(&probe, mark);
+    drop_probe_text(&probe, l);
     g_parse_quiet = quiet;
     g_parse_error_count = count;
     g_parse_first_after_lex = after_lex;
@@ -1394,6 +1404,7 @@ static int peek_assert_probe(Lexer *l) {
     Lexer probe = *l;
     int r = probe_assert_stmt(&probe);
     lex_release(&probe, mark);
+    drop_probe_text(&probe, l);
     return r;
 }
 

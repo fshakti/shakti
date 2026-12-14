@@ -10,6 +10,8 @@
 #endif
 #if defined(__aarch64__)
 #include <arm_neon.h>
+#elif defined(__x86_64__)
+#include <emmintrin.h>
 #endif
 
 static inline int64_t i64_wadd(int64_t x, int64_t y) { return (int64_t)((uint64_t)x + (uint64_t)y); }
@@ -38,7 +40,7 @@ static inline int isl_vec_omp_threads(int64_t ne) {
 static inline int isl_vec_omp_threads(int64_t ne) { (void)ne; return 1; }
 #endif
 
-#if defined(__aarch64__) || SHAKTI_USE_ACCELERATE
+#if defined(__aarch64__) || defined(__x86_64__) || SHAKTI_USE_ACCELERATE
 static inline int use_simd_elems(int64_t ne) { return ne >= ISL_MAT_SIMD_MIN_ELEMS; }
 static inline int use_simd_mul(int64_t m, int64_t k, int64_t n) {
     return m * n >= ISL_MAT_SIMD_MIN_ELEMS && k >= ISL_MAT_SIMD_K_MIN;
@@ -172,7 +174,86 @@ static void copy_row_imat_neon(int64_t *dst, const int64_t *src, int64_t cols) {
         dst[c] = src[c];
 }
 
-#endif /* SIMD backend */
+#endif /* NEON */
+
+#if defined(__x86_64__)
+
+static double sse_hadd(__m128d v) {
+    __m128d h = _mm_unpackhi_pd(v, v);
+    return _mm_cvtsd_f64(_mm_add_sd(v, h));
+}
+
+static inline __m128d load_i64_as_pd_sse(const int64_t *p) {
+    __m128d lo = _mm_cvtsi64_sd(_mm_setzero_pd(), p[0]);
+    __m128d hi = _mm_cvtsi64_sd(_mm_setzero_pd(), p[1]);
+    return _mm_unpacklo_pd(lo, hi);
+}
+
+static inline __m128d cmp_mask_sse(__m128d vx, __m128d vy, int op) {
+    switch (op) {
+    case 3: return _mm_cmpeq_pd(vx, vy);
+    case 12: return _mm_cmpneq_pd(vx, vy);
+    case 9: return _mm_cmplt_pd(vx, vy);
+    case 6: return _mm_cmpgt_pd(vx, vy);
+    case 8: return _mm_cmple_pd(vx, vy);
+    case 5: return _mm_cmpge_pd(vx, vy);
+    default: return _mm_cmpeq_pd(vx, vy);
+    }
+}
+
+static inline void store_mask2_sse(unsigned char *r, int64_t i, __m128d m) {
+    int bits = _mm_movemask_pd(m);
+    r[i + 0] = (unsigned char)(bits & 1);
+    r[i + 1] = (unsigned char)((bits >> 1) & 1);
+}
+
+static inline __m128d fmat_binop_vec_sse(__m128d x, __m128d y, int op) {
+    switch (op) {
+    case 0: return _mm_add_pd(x, y);
+    case 18: return _mm_sub_pd(x, y);
+    case 11: return _mm_mul_pd(x, y);
+    case 2: {
+        __m128d iszero = _mm_cmpeq_pd(y, _mm_setzero_pd());
+        return _mm_andnot_pd(iszero, _mm_div_pd(x, y));
+    }
+    default: return x;
+    }
+}
+
+static void dot_row_col_fmat_sse(double *cr, const double *ar, const double *B, int64_t k, int64_t n) {
+    for (int64_t j = 0; j < n; j++) {
+        __m128d sum = _mm_setzero_pd();
+        int64_t t = 0;
+        for (; t + 2 <= k; t += 2) {
+            __m128d va = _mm_loadu_pd(ar + t);
+            __m128d vb = _mm_set_pd(B[(t + 1) * n + j], B[t * n + j]);
+            sum = _mm_add_pd(sum, _mm_mul_pd(va, vb));
+        }
+        double s = sse_hadd(sum);
+        for (; t < k; t++)
+            s += ar[t] * B[t * n + j];
+        cr[j] = s;
+    }
+}
+
+static void copy_row_fmat_sse(double *dst, const double *src, int64_t cols) {
+    int64_t c = 0;
+    for (; c + 2 <= cols; c += 2)
+        _mm_storeu_pd(dst + c, _mm_loadu_pd(src + c));
+    for (; c < cols; c++)
+        dst[c] = src[c];
+}
+
+static void copy_row_imat_sse(int64_t *dst, const int64_t *src, int64_t cols) {
+    int64_t c = 0;
+    for (; c + 2 <= cols; c += 2)
+        _mm_storeu_si128((__m128i *)(dst + c), _mm_loadu_si128((const __m128i *)(src + c)));
+    for (; c < cols; c++)
+        dst[c] = src[c];
+}
+
+#endif /* SSE2 */
+
 
 static int dot_row_col_imat_scalar(int64_t *cr, const int64_t *ar, const int64_t *B, int64_t k, int64_t n) {
     int overflow = 0;
@@ -207,13 +288,17 @@ void mat_fmat_mul(double *C, const double *A, const double *B, int64_t m, int64_
         return;
     }
 #endif
-#if defined(__aarch64__)
+#if defined(__aarch64__) || defined(__x86_64__)
     if (use_simd_mul(m, k, n)) {
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) if (m >= ISL_MAT_OMP_ROWS_MIN)
 #endif
         for (int64_t i = 0; i < m; i++)
+#if defined(__aarch64__)
             dot_row_col_fmat_neon(C + i * n, A + i * k, B, k, n);
+#else
+            dot_row_col_fmat_sse(C + i * n, A + i * k, B, k, n);
+#endif
         return;
     }
 #endif
@@ -251,6 +336,38 @@ void mat_mul_mixed(double *Cf, int64_t *Ci, const int64_t *Aj, const double *Af,
                     sum = vfmaq_f64(sum, va, vb);
                 }
                 double s = vaddvq_f64(sum);
+                for (; t < k; t++) {
+                    double av = a_imat ? (double)Aj[i * k + t] : Af[i * k + t];
+                    double bv = b_imat ? (double)Bj[t * n + j] : Bf[t * n + j];
+                    s += av * bv;
+                }
+                if (out_fmat)
+                    Cf[i * n + j] = s;
+                else
+                    Ci[i * n + j] = (int64_t)s;
+            }
+        }
+        return;
+    }
+#endif
+#if defined(__x86_64__)
+    if (use_simd_mul(m, k, n)) {
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if (m >= ISL_MAT_OMP_ROWS_MIN)
+#endif
+        for (int64_t i = 0; i < m; i++) {
+            for (int64_t j = 0; j < n; j++) {
+                __m128d sum = _mm_setzero_pd();
+                int64_t t = 0;
+                for (; t + 2 <= k; t += 2) {
+                    __m128d va = a_imat ? load_i64_as_pd_sse(Aj + i * k + t)
+                                        : _mm_loadu_pd(Af + i * k + t);
+                    double b0 = b_imat ? (double)Bj[(t + 0) * n + j] : Bf[(t + 0) * n + j];
+                    double b1 = b_imat ? (double)Bj[(t + 1) * n + j] : Bf[(t + 1) * n + j];
+                    __m128d vb = _mm_set_pd(b1, b0);
+                    sum = _mm_add_pd(sum, _mm_mul_pd(va, vb));
+                }
+                double s = sse_hadd(sum);
                 for (; t < k; t++) {
                     double av = a_imat ? (double)Aj[i * k + t] : Af[i * k + t];
                     double bv = b_imat ? (double)Bj[t * n + j] : Bf[t * n + j];
@@ -330,6 +447,32 @@ int mat_fmat_binop_mm(double *r, const double *a, const double *b, int64_t ne, i
         }
         return zero;
     }
+#elif defined(__x86_64__)
+    if (use_simd_elems(ne) && (op == 0 || op == 18 || op == 11 || op == 2)) {
+        int64_t i = 0;
+        int zero = 0;
+        for (; i + 2 <= ne; i += 2) {
+            __m128d x = _mm_loadu_pd(a + i);
+            __m128d y = _mm_loadu_pd(b + i);
+            if (op == 2) {
+                __m128d iszero = _mm_cmpeq_pd(y, _mm_setzero_pd());
+                zero |= _mm_movemask_pd(iszero) != 0;
+                _mm_storeu_pd(r + i, _mm_andnot_pd(iszero, _mm_div_pd(x, y)));
+            } else
+                _mm_storeu_pd(r + i, fmat_binop_vec_sse(x, y, op));
+        }
+        for (; i < ne; i++) {
+            double x = a[i], y = b[i];
+            switch (op) {
+            case 0: r[i] = x + y; break;
+            case 18: r[i] = x - y; break;
+            case 11: r[i] = x * y; break;
+            case 2: zero |= y == 0; r[i] = y != 0 ? x / y : 0; break;
+            default: break;
+            }
+        }
+        return zero;
+    }
 #endif
     return fmat_binop_mm_scalar(r, a, b, ne, op);
 }
@@ -341,6 +484,24 @@ void mat_fmat_binop_scalar(double *r, const double *a, double y, int64_t ne, int
         int64_t i = 0;
         for (; i + 2 <= ne; i += 2)
             vst1q_f64(r + i, fmat_binop_vec_neon(vld1q_f64(a + i), vy, op));
+        for (; i < ne; i++) {
+            double x = a[i];
+            switch (op) {
+            case 0: r[i] = x + y; break;
+            case 18: r[i] = x - y; break;
+            case 11: r[i] = x * y; break;
+            case 2: r[i] = y != 0 ? x / y : 0; break;
+            default: break;
+            }
+        }
+        return;
+    }
+#elif defined(__x86_64__)
+    if (use_simd_elems(ne) && (op == 0 || op == 18 || op == 11 || op == 2)) {
+        __m128d vy = _mm_set1_pd(y);
+        int64_t i = 0;
+        for (; i + 2 <= ne; i += 2)
+            _mm_storeu_pd(r + i, fmat_binop_vec_sse(_mm_loadu_pd(a + i), vy, op));
         for (; i < ne; i++) {
             double x = a[i];
             switch (op) {
@@ -396,6 +557,29 @@ int mat_fmat_binop_scalar_rev(double *r, double x, const double *b, int64_t ne, 
         }
         return zero;
     }
+#elif defined(__x86_64__)
+    if (use_simd_elems(ne) && (op == 18 || op == 2)) {
+        __m128d vx = _mm_set1_pd(x);
+        int64_t i = 0;
+        for (; i + 2 <= ne; i += 2) {
+            __m128d y = _mm_loadu_pd(b + i);
+            __m128d z;
+            if (op == 18) {
+                z = _mm_sub_pd(vx, y);
+            } else {
+                __m128d iszero = _mm_cmpeq_pd(y, _mm_setzero_pd());
+                zero |= _mm_movemask_pd(iszero) != 0;
+                z = _mm_andnot_pd(iszero, _mm_div_pd(vx, y));
+            }
+            _mm_storeu_pd(r + i, z);
+        }
+        for (; i < ne; i++) {
+            double y = b[i];
+            if (op == 18) r[i] = x - y;
+            else { zero |= y == 0; r[i] = y != 0 ? x / y : 0; }
+        }
+        return zero;
+    }
 #endif
     for (int64_t i = 0; i < ne; i++) {
         double y = b[i];
@@ -436,6 +620,26 @@ static inline __attribute__((always_inline)) int imat_arith(int64_t *r, const in
             vst1q_s64(r + i, z);
         }
         ovf = (uint64_t)(vgetq_lane_s64(vo, 0) | vgetq_lane_s64(vo, 1));
+    }
+#elif defined(__x86_64__)
+    if (use_simd_elems(ne) && op != 11) {
+        __m128i vx = _mm_set1_epi64x(xa), vy = _mm_set1_epi64x(yb), vo = _mm_setzero_si128();
+        for (; i + 2 <= ne; i += 2) {
+            __m128i x = a ? _mm_loadu_si128((const __m128i *)(a + i)) : vx;
+            __m128i y = b ? _mm_loadu_si128((const __m128i *)(b + i)) : vy;
+            __m128i z, bits;
+            if (op == 0) {
+                z = _mm_add_epi64(x, y);
+                bits = _mm_and_si128(_mm_xor_si128(x, z), _mm_xor_si128(y, z));
+            } else {
+                z = _mm_sub_epi64(x, y);
+                bits = _mm_and_si128(_mm_xor_si128(x, y), _mm_xor_si128(x, z));
+            }
+            vo = _mm_or_si128(vo, bits);
+            _mm_storeu_si128((__m128i *)(r + i), z);
+        }
+        ovf = (uint64_t)_mm_cvtsi128_si64(vo) |
+              (uint64_t)_mm_cvtsi128_si64(_mm_srli_si128(vo, 8));
     }
 #endif
     if (op == 0) {
@@ -529,6 +733,15 @@ void mat_fmat_cmp_bmat_scalar(unsigned char *r, const double *a, double y, int64
         mat_cmp_bmat_scalar_loop(r, i, ne, fmat_at, fmat_y_at, a, &y, op);
         return;
     }
+#elif defined(__x86_64__)
+    if (use_simd_elems(ne)) {
+        __m128d vy = _mm_set1_pd(y);
+        int64_t i = 0;
+        for (; i + 2 <= ne; i += 2)
+            store_mask2_sse(r, i, cmp_mask_sse(_mm_loadu_pd(a + i), vy, op));
+        mat_cmp_bmat_scalar_loop(r, i, ne, fmat_at, fmat_y_at, a, &y, op);
+        return;
+    }
 #endif
     mat_cmp_bmat_scalar_loop(r, 0, ne, fmat_at, fmat_y_at, a, &y, op);
 }
@@ -539,6 +752,14 @@ void mat_fmat_cmp_bmat_mm(unsigned char *r, const double *a, const double *b, in
         int64_t i = 0;
         for (; i + 2 <= ne; i += 2)
             store_mask2(r, i, cmp_mask_neon(vld1q_f64(a + i), vld1q_f64(b + i), op));
+        mat_cmp_bmat_scalar_loop(r, i, ne, fmat_at, fmat_at, a, b, op);
+        return;
+    }
+#elif defined(__x86_64__)
+    if (use_simd_elems(ne)) {
+        int64_t i = 0;
+        for (; i + 2 <= ne; i += 2)
+            store_mask2_sse(r, i, cmp_mask_sse(_mm_loadu_pd(a + i), _mm_loadu_pd(b + i), op));
         mat_cmp_bmat_scalar_loop(r, i, ne, fmat_at, fmat_at, a, b, op);
         return;
     }
@@ -574,11 +795,15 @@ void mat_imat_cmp_bmat_mm(unsigned char *r, const int64_t *a, const int64_t *b, 
 void mat_filter_fmat_rows(double *dst, const double *src, const unsigned char *mask,
                           int64_t nr, int64_t cols) {
     int64_t j = 0;
-#if defined(__aarch64__)
+#if defined(__aarch64__) || defined(__x86_64__)
     if (cols >= 2) {
         for (int64_t k = 0; k < nr; k++) {
             if (!mask[k]) continue;
+#if defined(__aarch64__)
             copy_row_fmat_neon(dst + j * cols, src + k * cols, cols);
+#else
+            copy_row_fmat_sse(dst + j * cols, src + k * cols, cols);
+#endif
             j++;
         }
         return;
@@ -594,11 +819,15 @@ void mat_filter_fmat_rows(double *dst, const double *src, const unsigned char *m
 void mat_filter_imat_rows(int64_t *dst, const int64_t *src, const unsigned char *mask,
                           int64_t nr, int64_t cols) {
     int64_t j = 0;
-#if defined(__aarch64__)
+#if defined(__aarch64__) || defined(__x86_64__)
     if (cols >= 2) {
         for (int64_t k = 0; k < nr; k++) {
             if (!mask[k]) continue;
+#if defined(__aarch64__)
             copy_row_imat_neon(dst + j * cols, src + k * cols, cols);
+#else
+            copy_row_imat_sse(dst + j * cols, src + k * cols, cols);
+#endif
             j++;
         }
         return;
@@ -648,6 +877,21 @@ int64_t mat_compress_f64_masked(double *dst, int64_t j, const double *src,
     for (; k + 2 <= nr; k += 2) {
         if (mask[k] && mask[k + 1]) {
             vst1q_f64(&dst[j], vld1q_f64(&src[k]));
+            j += 2;
+        } else {
+            if (mask[k]) dst[j++] = src[k];
+            if (mask[k + 1]) dst[j++] = src[k + 1];
+        }
+    }
+    for (; k < nr; k++) {
+        if (mask[k]) dst[j++] = src[k];
+    }
+    return j;
+#elif defined(__x86_64__)
+    int64_t k = 0;
+    for (; k + 2 <= nr; k += 2) {
+        if (mask[k] && mask[k + 1]) {
+            _mm_storeu_pd(&dst[j], _mm_loadu_pd(&src[k]));
             j += 2;
         } else {
             if (mask[k]) dst[j++] = src[k];

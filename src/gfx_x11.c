@@ -5,6 +5,8 @@
 #include "input.h"
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
+#include <X11/XKBlib.h>
+#include <X11/keysym.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,6 +19,67 @@ static struct {
     XImage *img;
     int scr;
 } g;
+
+static int gfx_x11_focused(void) {
+    Window focus = None;
+    int rev = 0;
+    if (!g.dpy || !g.win) return 0;
+    XGetInputFocus(g.dpy, &focus, &rev);
+    return focus == g.win;
+}
+
+/* Pong polls uppercase letters and the X11 arrow keysyms. Level 0 of a letter key is lowercase. */
+static int gfx_x11_poll_code(KeySym ks) {
+    switch (ks) {
+    case XK_Left:
+    case XK_Right:
+    case XK_Up:
+    case XK_Down:
+        return (int)ks;
+    case XK_w:
+    case XK_W:
+        return 'W';
+    case XK_a:
+    case XK_A:
+        return 'A';
+    case XK_s:
+    case XK_S:
+        return 'S';
+    case XK_d:
+    case XK_D:
+        return 'D';
+    default:
+        return 0;
+    }
+}
+
+static int gfx_x11_keycode_down(const char keymap[32], int code) {
+    return (keymap[code / 8] & (1 << (code % 8))) != 0;
+}
+
+static int gfx_x11_poll_down(const char keymap[32], int poll) {
+    int code;
+    for (code = 8; code < 256; code++) {
+        KeySym ks;
+        if (!gfx_x11_keycode_down(keymap, code)) continue;
+        ks = XkbKeycodeToKeysym(g.dpy, (KeyCode)code, 0, 0);
+        if (gfx_x11_poll_code(ks) == poll) return 1;
+    }
+    return 0;
+}
+
+static void gfx_x11_keys_from_map(int clear_ups) {
+    static const int polls[] = {XK_Left, XK_Right, XK_Up, XK_Down, 'W', 'A', 'S', 'D'};
+    char keymap[32];
+    size_t i;
+    if (!g.dpy || !g.win) return;
+    if (!clear_ups && !gfx_x11_focused()) return;
+    XQueryKeymap(g.dpy, keymap);
+    for (i = 0; i < sizeof polls / sizeof polls[0]; i++) {
+        int down = gfx_x11_poll_down(keymap, polls[i]);
+        if (down || clear_ups) input_hub_key_set(polls[i], down);
+    }
+}
 
 static void gfx_x11_blit(void) {
     uint32_t *px;
@@ -60,6 +123,7 @@ int gfx_platform_init(const char *title, char *err, size_t cap) {
         if (err && cap) snprintf(err, cap, "gfx_open: cannot open X display");
         return -1;
     }
+    XkbSetDetectableAutoRepeat(g.dpy, True, NULL);
     g.scr = DefaultScreen(g.dpy);
     /* Present at 2× design (960×540 → 1920×1080); letterbox scales the design buffer. */
     g.win = XCreateSimpleWindow(g.dpy, RootWindow(g.dpy, g.scr), 100, 100, 1920, 1080, 1,
@@ -67,7 +131,7 @@ int gfx_platform_init(const char *title, char *err, size_t cap) {
     g.gc = XCreateGC(g.dpy, g.win, 0, NULL);
     if (title) XStoreName(g.dpy, g.win, title);
     swa.event_mask = ExposureMask | KeyPressMask | KeyReleaseMask | ButtonPressMask |
-                     ButtonReleaseMask | PointerMotionMask | StructureNotifyMask;
+                     ButtonReleaseMask | PointerMotionMask | StructureNotifyMask | FocusChangeMask;
     XSelectInput(g.dpy, g.win, swa.event_mask);
     if (gfx_core_fb_resize(1920, 1080) != 0) {
         if (err && cap) snprintf(err, cap, "gfx_open: framebuffer init failed");
@@ -182,8 +246,18 @@ int gfx_platform_poll(void) {
             if (ks == NoSymbol)
                 ks = XLookupKeysym(&ev.xkey, 0);
             input_hub_inject_key((int)ks, (int)ev.xkey.state, utf8, ev.type == KeyPress);
+            if (input_own_gui()) {
+                int poll = gfx_x11_poll_code(ks);
+                int down = ev.type == KeyPress;
+                /* Ignore key-up when the window is not focused. A focus loss synthesizes releases. */
+                if (poll && (down || gfx_x11_focused()))
+                    input_hub_key_set(poll, down);
+            }
             break;
         }
+        case FocusIn:
+            gfx_x11_keys_from_map(1);
+            break;
         default:
             break;
         }
@@ -191,7 +265,7 @@ int gfx_platform_poll(void) {
     return gfx_core_is_alive() ? 0 : -1;
 }
 
-void gfx_platform_sync_keys(void) {}
+void gfx_platform_sync_keys(void) { gfx_x11_keys_from_map(0); }
 
 int gfx_platform_present_gpu(void) { return 0; }
 
