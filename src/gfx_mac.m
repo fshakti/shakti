@@ -106,13 +106,16 @@ static GfxView *g_view;
 static GfxWindowDelegate *g_delegate;
 static int g_app_ready;
 
+/* Arrows then WASD. Same set Linux reconciles; matches KEY_*_MAC in lib/pong.ie.
+ * Focus recovery writes up and down. Per-frame sync only promotes keys that are down. */
+static const CGKeyCode kGfxMacPollKeys[] = {126, 125, 123, 124, 13, 1, 0, 2};
+
 /* Full HID sync after focus returns. Regular poll only promotes keys. */
 static void gfx_mac_recover_held_keys(void) {
-    static const CGKeyCode codes[] = {126, 125, 13, 1};
     size_t i;
     if (!input_own_gui()) return;
-    for (i = 0; i < sizeof(codes) / sizeof(codes[0]); i++) {
-        CGKeyCode c = codes[i];
+    for (i = 0; i < sizeof(kGfxMacPollKeys) / sizeof(kGfxMacPollKeys[0]); i++) {
+        CGKeyCode c = kGfxMacPollKeys[i];
         int hid = CGEventSourceKeyState(kCGEventSourceStateHIDSystemState, c) ? 1 : 0;
         int ses = CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState, c) ? 1 : 0;
         input_hub_key_set((int)c, (hid || ses) ? 1 : 0);
@@ -205,11 +208,10 @@ void gfx_platform_present(void) {
 /* Poll path: only promote HID-down keys. Never clear — call-count debounce
  * previously fired multiple times per frame via tick+physics sync. */
 static void gfx_mac_sync_keys(void) {
-    static const CGKeyCode codes[] = {126, 125, 13, 1};
     size_t i;
     if (!input_own_gui()) return;
-    for (i = 0; i < sizeof(codes) / sizeof(codes[0]); i++) {
-        CGKeyCode c = codes[i];
+    for (i = 0; i < sizeof(kGfxMacPollKeys) / sizeof(kGfxMacPollKeys[0]); i++) {
+        CGKeyCode c = kGfxMacPollKeys[i];
         int hid = CGEventSourceKeyState(kCGEventSourceStateHIDSystemState, c) ? 1 : 0;
         int ses = CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState, c) ? 1 : 0;
         if (hid || ses)
