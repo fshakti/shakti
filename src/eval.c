@@ -31,6 +31,8 @@ static int g_call_depth;
 static int g_call_depth_limit = -1;
 /* Item-by-item comparison while SQL where / select / update / delete is evaluating. */
 static int g_sql_zip;
+/* `not` of a per-row bool is only flipped while a where expression runs. */
+static int g_sql_where;
 static uintptr_t g_stack_floor;   /* eval_fn refuses a call whose frame is below this address; 0: none */
 static uintptr_t g_stack_limit;   /* eval raises an error once its frame is below this address; 0: none */
 
@@ -267,13 +269,143 @@ static V *eval_select_cols(Node *n, Env *e) {
     i(n->nch,r->L[i] = eval_select_name(n->ch[i], e))
     return r;
 }
+static V *eval_with_table_columns(V *tbl, Node *expr, Env *e);
+static int select_agg_name(const char *s) {
+    static const char *k[] = {"count", "sum", "avg", "min", "max", "first", "last", NULL};
+    if (!s) return 0;
+    for (int i = 0; k[i]; i++) if (!strcmp(s, k[i])) return 1;
+    return 0;
+}
+static int node_is_agg_call(Node *n) {
+    return n && n->type == N_CALL && n->nch >= 2 && n->ch[0] && n->ch[0]->type == N_NAME
+        && select_agg_name(n->ch[0]->sval);
+}
+static int node_is_agg_assign(Node *n) {
+    return n && n->type == N_ASSIGN && n->nch >= 2 && node_is_agg_call(n->ch[1]);
+}
 static int select_node_computed(Node *n) {
     if (!n || n->type == N_NONE) return 0;
-    if (n->type == N_ASSIGN) return 1;
+    if (n->type == N_ASSIGN) return !node_is_agg_assign(n);
     if (n->type != N_LIST) return 0;
     for (int i = 0; i < n->nch; i++)
-        if (n->ch[i] && n->ch[i]->type == N_ASSIGN) return 1;
+        if (n->ch[i] && n->ch[i]->type == N_ASSIGN && !node_is_agg_assign(n->ch[i])) return 1;
     return 0;
+}
+static int select_has_agg(Node *n) {
+    if (!n) return 0;
+    if (node_is_agg_call(n) || node_is_agg_assign(n)) return 1;
+    if (n->type != N_LIST) return 0;
+    for (int i = 0; i < n->nch; i++) if (select_has_agg(n->ch[i])) return 1;
+    return 0;
+}
+static V *table_with_col(V *t, const char *name, V *col) {
+    int64_t nc = t->keys->n;
+    V *keys = v_list(nc + 1);
+    V *data = v_list(nc + 1);
+    for (int64_t i = 0; i < nc; i++) {
+        keys->L[i] = v_ref(t->keys->L[i]);
+        data->L[i] = v_ref(t->vals->L[i]);
+    }
+    keys->L[nc] = v_str(name);
+    data->L[nc] = v_ref(col);
+    V *r = v_table(keys, data);
+    v_free(keys);
+    v_free(data);
+    return r;
+}
+/* Aggregate calls become the string list table_sql_select already understands.
+ * An expression argument is stored on the table under a hidden name. */
+static V *select_lower_aggs(V *from, Node *cols_n, Env *e, V **out_cols) {
+    *out_cols = v_list(0);
+    Node *one = cols_n;
+    Node **items = cols_n && cols_n->type == N_LIST ? cols_n->ch : &one;
+    int nitems = cols_n && cols_n->type == N_LIST ? cols_n->nch : (cols_n ? 1 : 0);
+    V *tbl = v_ref(from);
+    int seq = 0;
+    for (int i = 0; i < nitems; i++) {
+        Node *item = items[i];
+        Node *call = NULL;
+        const char *alias = NULL;
+        if (node_is_agg_assign(item)) {
+            alias = item->ch[0]->sval;
+            call = item->ch[1];
+        } else if (node_is_agg_call(item)) {
+            call = item;
+        } else if (item && item->type == N_NAME) {
+            v_list_append_own(*out_cols, v_str(item->sval));
+            continue;
+        } else if (item && item->type == N_ASSIGN) {
+            v_free(tbl);
+            v_free(*out_cols);
+            *out_cols = NULL;
+            return v_err("select: computed column with aggregate");
+        } else {
+            v_free(tbl);
+            v_free(*out_cols);
+            *out_cols = NULL;
+            return v_err("select: bad column list");
+        }
+        const char *kw = call->ch[0]->sval;
+        Node *arg = call->ch[1];
+        char hidden[32];
+        const char *src;
+        hidden[0] = 0;
+        if (arg && arg->type == N_NAME) {
+            src = arg->sval;
+        } else {
+            snprintf(hidden, sizeof hidden, "__agg%d", seq++);
+            V *val = eval_with_table_columns(tbl, arg, e);
+            if (g_error || !val || val->t == T_ERR) {
+                v_free(tbl);
+                v_free(*out_cols);
+                *out_cols = NULL;
+                if (val && val->t == T_ERR) return val;
+                v_free(val);
+                return v_err("select: bad aggregate");
+            }
+            V *col = sql_column_value(val, tbl->n, "select");
+            v_free(val);
+            if (!col || col->t == T_ERR) {
+                v_free(tbl);
+                v_free(*out_cols);
+                *out_cols = NULL;
+                return col ? col : v_err("select: bad aggregate");
+            }
+            V *next = table_with_col(tbl, hidden, col);
+            v_free(col);
+            v_free(tbl);
+            if (!next || next->t == T_ERR) {
+                v_free(*out_cols);
+                *out_cols = NULL;
+                return next ? next : v_err("select: bad aggregate");
+            }
+            tbl = next;
+            src = hidden;
+        }
+        v_list_append_own(*out_cols, v_str(kw));
+        v_list_append_own(*out_cols, v_str(src));
+        /* first/last always carry "=name", so `select first, name` stays two
+         * columns and `select first name` stays the aggregate. */
+        if (alias || (arg && arg->type != N_NAME) || !strcmp(kw, "first") || !strcmp(kw, "last")) {
+            const char *out = alias ? alias : (arg && arg->type != N_NAME ? kw : src);
+            char buf[160];
+            snprintf(buf, sizeof buf, "=%s", out ? out : kw);
+            v_list_append_own(*out_cols, v_str(buf));
+        }
+    }
+    return tbl;
+}
+static V *select_finish(V *r, Node *n) {
+    if (!r || r->t != T_TABLE || !n) return r;
+    Node *ord = n->nch > 4 ? n->ch[4] : NULL;
+    Node *lim = n->nch > 5 ? n->ch[5] : NULL;
+    int has_ord = ord && ord->type == N_NAME && ord->sval;
+    int has_lim = lim && lim->type == N_INT;
+    if (!has_ord && !has_lim) return r;
+    V *s = table_order_limit(r, has_ord ? ord->sval : NULL, has_ord ? (int)ord->ival : 0,
+                             has_lim, has_lim ? lim->ival : 0);
+    v_free(r);
+    return s;
 }
 static int lambda_binds_name(Node *n, const char *s) {
     Node *params = n->nch > 0 ? n->ch[0] : NULL;
@@ -418,7 +550,9 @@ static V *eval_select_where(V *tbl, V *cols, Node *expr, Env *e) {
         }
     }
     g_sql_zip++;
+    g_sql_where++;
     V *r = eval(expr, inner);
+    g_sql_where--;
     g_sql_zip--;
     env_leave(inner);
     return r;
@@ -1253,8 +1387,38 @@ V *eval(Node *n, Env *e) {
         } else {
             from = from0;
         }
-        int computed = select_node_computed(n->ch[1]);
+        int has_agg = select_has_agg(n->ch[1]);
+        int computed = !has_agg && select_node_computed(n->ch[1]);
         int has_by = n->ch[2] && n->ch[2]->type != N_NONE;
+        if (has_agg) {
+            if (from->t == T_ERR) return from;
+            if (from->t != T_TABLE) {
+                v_free(from);
+                return v_err("select: need table");
+            }
+            V *spec = NULL;
+            V *wide = select_lower_aggs(from, n->ch[1], e, &spec);
+            if (!wide || wide->t == T_ERR) {
+                v_free(from);
+                return wide ? wide : v_err("select: bad aggregate");
+            }
+            V *by = eval_select_name(n->ch[2], e);
+            V *where = eval_select_where(wide, spec, n->ch[3], e);
+            if (g_error) {
+                v_free(wide);
+                v_free(from);
+                v_free(spec);
+                v_free(by);
+                return where;
+            }
+            V *r = select_finish(table_sql_select(wide, spec, by, where), n);
+            v_free(spec);
+            v_free(by);
+            v_free(where);
+            v_free(wide);
+            v_free(from);
+            return r;
+        }
         if (computed && from->t == T_ERR) return from;
         if (computed && from->t != T_TABLE) {
             v_free(from);
@@ -1277,7 +1441,7 @@ V *eval(Node *n, Env *e) {
             return where;
         }
         if (!computed) {
-            V *r = table_sql_select(from, cols, by, where);
+            V *r = select_finish(table_sql_select(from, cols, by, where), n);
             v_free(from);
             v_free(cols);
             v_free(by);
@@ -1354,7 +1518,7 @@ V *eval(Node *n, Env *e) {
         v_free(needed);
         v_free(rest);
         if (prefiltered) v_ref(src);
-        V *r = table_sql_select(src, cols, by, prefiltered ? NULL : where);
+        V *r = select_finish(table_sql_select(src, cols, by, prefiltered ? NULL : where), n);
         v_free(cols);
         v_free(by);
         v_free(where);
@@ -1388,7 +1552,9 @@ V *eval(Node *n, Env *e) {
             }
         }
 #endif
+        g_sql_where++;
         V *where = eval_with_table_columns(from, n->ch[3], e);
+        g_sql_where--;
         if (g_error) {   /* a raise in where: the update stops, and nothing changes */
             free(iefs_path);
             v_free(from);
@@ -1465,7 +1631,9 @@ V *eval(Node *n, Env *e) {
         }
 #endif
         V *cols = eval_select_cols(n->ch[1], e);
+        g_sql_where++;
         V *where = eval_with_table_columns(from, n->ch[3], e);
+        g_sql_where--;
         if (g_error) {   /* a raise (in from or where): the delete stops, and nothing changes */
             free(iefs_path);
             v_free(from); v_free(cols);
@@ -1531,9 +1699,22 @@ V *eval(Node *n, Env *e) {
         P(sql_err,sql_err)
         V *left = eval(n->ch[0], e);
         V *right = eval(n->ch[1], e);
-        V *on_col = v_str(n->sval);
-        V *r = table_sql_join(left, right, on_col);
-        v_free(left); v_free(right); v_free(on_col);
+        P(left->t==T_ERR,(v_free(right),left))
+        P(right->t==T_ERR,(v_free(left),right))
+        const char *lk = n->sval ? n->sval : "";
+        const char *rk = (n->nch >= 3 && n->ch[2] && n->ch[2]->sval) ? n->ch[2]->sval : lk;
+        V *r = table_join_on(left, right, lk, rk, n->ival ? 4 : 2);
+        v_free(left); v_free(right);
+        return r;
+    }
+    case N_ASOF_JOIN: {
+        EVAL_STACK_GUARD();
+        V *left = eval(n->ch[0], e);
+        V *right = eval(n->ch[1], e);
+        P(left->t==T_ERR,(v_free(right),left))
+        P(right->t==T_ERR,(v_free(left),right))
+        V *r = table_asof_comma_join(left, right);
+        v_free(left); v_free(right);
         return r;
     }
     case N_UNION_JOIN: {
@@ -1982,7 +2163,13 @@ V *eval(Node *n, Env *e) {
         }
         if(n->op == OP_NOT) {
             if (a && a->t == T_ERR) return a;
-            if (a && a->t == T_BVEC) { v_free(a); return v_err("not: condition is list[bool]"); }
+            if (a && a->t == T_BVEC) {
+                if (!g_sql_where) { v_free(a); return v_err("not: condition is list[bool]"); }
+                V *r = v_bvec(a->n);
+                for (int64_t i = 0; i < a->n; i++) r->B[i] = a->B[i] ? 0 : 1;
+                v_free(a);
+                return r;
+            }
             int r = !is_truthy(a); v_free(a); return v_bool(r);
         }
         v_free(a);

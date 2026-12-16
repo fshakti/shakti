@@ -241,6 +241,12 @@ enum {
     T_DSLASHEQ_ = 83, /* //= or //: */
     T_PERCENTEQ_ = 84, /* %= or %: */
     T_DSTAREQ_ = 85, /* **= or **: */
+    T_LEFT_ = 86,
+    T_ASOF_ = 87,
+    T_ORDER_ = 88,
+    T_LIMIT_ = 89,
+    T_ASC_ = 90,
+    T_DESC_ = 91,
 };
 
 enum {
@@ -321,6 +327,7 @@ enum {
     N_OUTER_JOIN = 45,
     N_CHARS = 46,
     N_CVECS = 47,  /* 0xHHHH… / 0cHHHH… even-length hex → list[char] */
+    N_ASOF_JOIN = 48,
 };
 
 enum {
@@ -496,6 +503,8 @@ V *builtin_call(const char *name, V **args, int nargs, V **kwn, V **kwv, int nkw
 V *sql_column_value(V *val, int64_t nrows, const char *op);
 /* where as a bool mask of tbl's height, or an error value. */
 V *sql_where_mask(V *tbl, V *where);
+/* Sort tbl by col (NULL keeps the current order) and keep the first limit rows when has_limit. */
+V *table_order_limit(V *tbl, const char *col, int desc, int has_limit, int64_t limit);
 /* The column an update stores for this assignment: current is the previous column, or NULL when
  * the name is new. mask is a list[bool] of that height. */
 V *sql_assign_stored(V *current, V *rhs, V *mask, const char *name, int64_t nrows);
@@ -505,6 +514,8 @@ V *table_sql_delete(V *from, V *cols, V *where);
 V *table_sql_create_table(V *name, V *cols);
 V *table_sql_insert(V *table, V *cols, V *vals);
 V *table_sql_join(V *left, V *right, V *on_col);
+/* mode 2: inner equi, mode 4: left equi (keep misses, expand matches). */
+V *table_join_on(V *left, V *right, const char *lkey, const char *rkey, int mode);
 V *table_comma_join(V *left, V *right);
 V *table_outer_join(V *left, V *right);
 V *table_union_join(V *left, V *right);

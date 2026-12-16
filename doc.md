@@ -738,7 +738,7 @@ A function that takes one row's value is applied with `@`. `=` of two columns of
 length is a `list[bool]`, one item per row, and so are `!=`, `<`, `>`, `<=` and `>=`.
 `where` keeps the rows whose item is true. A column compared with one value is one bool per
 row (`amount > 15`, `name = "ada"`). Columns of different lengths still compare as values
-(`=` is one `false`). `not` of a `list[bool]` is an error, so a per-row negation is `!=`.
+(`=` is one `false`). `not` of a `list[bool]` is an error, except in `where`, where it flips each row. A per-row negation elsewhere is `!=`.
 `(lambda a,b: a=b)@` still compares a pair per row. `numbers`, `lastname` and `encode`
 below are functions the caller defines.
 
@@ -752,7 +752,7 @@ def lastname(s):
 select from t where len@ phone = len@ lastname@ name
 ```
 
-`by col1, col2` groups and sorts ascending. No separate `group by` / `order by`. Prefer core `,` / `union` / `outer` table joins (see [Table joins](#table-joins----union--outer)); SQL `t1 join t2 on col` is not yet implemented.
+`by col1, col2` groups and sorts ascending by those columns. `order by col`, `order by col desc`, and `limit n` then sort and trim the result (`asc` is the default). An aggregate may be `sum amount` or `sum (qty * price)`, and `spent: sum qty` names that column. `first` and `last` take the first and last row of each group. Aggregates with no `by` are one row over the whole filtered table. `not` of a per-row bool mask is allowed in `where` (elsewhere `not` of a `list[bool]` is an error). `&` and `|` are `and` and `or`. A comma in `where` is an error; write `and`.
 
 ## Modules
 
@@ -780,25 +780,21 @@ Index: [examples index](#examples-index).
 
 # Table joins
 
-Dyadic `,` joins two tables on the **first column** when names and types match:
-
-| Shape | Behavior |
-|-------|----------|
-| First cols are matching sorted `time` / `time_ns` `ivec` | Asof (left-preserving; miss → `None`) |
-| First cols are matching `time` / `time_ns` `ivec`, either not sorted ascending | Error |
-| Right first-column values are unique | Left equi-join |
-| Right first-column has duplicates | Inner equi-join (1:N expands) |
-
-Explicit forms (same first-column key; no `on` clause):
+Dyadic `,` is an **inner** equi-join on the **first column** when the names and types match. The kind of join does not depend on whether the right-hand keys are unique, or on a column being named `time`. Rows that do not match are dropped. Duplicate right-hand keys expand to one result row per match.
 
 | Form | Behavior |
 |------|----------|
-| `a outer b` | Full outer equi-join (tables only) |
+| `a, b` | Inner equi-join on the first column |
+| `a join b on key` | Inner equi-join on `key` in either table, not only the first column |
+| `a left join b on key` | Same key, plus unmatched left rows (`None` on the right). Every right-hand match is kept |
+| `a join b on lkey = rkey` | Inner equi-join on differently named columns. The result key keeps the left name |
+| `a asof b` | Asof on the first column: same name, both sorted `ivec`s. A miss is `None`. Unsorted keys are an error. The column need not be named `time` |
+| `a outer b` | Full outer equi-join on the first column |
 | `a union b` | Keyed union-join on tables; order-preserving unique concat on lists/`ivec`/`fvec` |
 
-A join's result (`,`, `outer`, `union`) is a new table with its own columns: replacing a cell of it (`j.a[0] : 9`) doesn't change either source table, nor the other way round. The items of a list column are still shared.
+Joins associate to the left, including inside `from`: `select y from a, b where ...` reads the joined table. `(a, b)` is still a list. A right-hand column whose name is already on the left is kept as `name_2`.
 
-SQL `t1 join t2 on col` remains unimplemented.
+A join's result is a new table with its own columns: replacing a cell of it (`j.a[0] : 9`) doesn't change either source table, nor the other way round. The items of a list column are still shared.
 
 ## Asof join helpers
 

@@ -279,6 +279,12 @@ static const struct { const char *s; int type; } lex_keywords[] = {
     {"on", T_ON_},
     {"union", T_UNION_},
     {"outer", T_OUTER_},
+    {"left", T_LEFT_},
+    {"asof", T_ASOF_},
+    {"order", T_ORDER_},
+    {"limit", T_LIMIT_},
+    {"asc", T_ASC_},
+    {"desc", T_DESC_},
 };
 static Token lex_raw(Lexer *l) {
     const char *s = l->src;
@@ -658,6 +664,8 @@ static Token lex_raw(Lexer *l) {
         case '.': return make_tok(T_DOT_);
         case ';': return make_tok(T_SEMI_);
         case '@': return make_tok(T_AT_);
+        case '&': return make_tok(T_AND_);
+        case '|': return make_tok(T_OR_);
         }
         {
             char shown = (c >= 32 && c < 127) ? (char)c : '?';

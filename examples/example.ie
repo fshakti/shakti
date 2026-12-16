@@ -345,6 +345,11 @@ delete from roster where id = 2
 print("roster after delete:")
 print(roster)
 
+people : table(id:[1, 2], name:["ada", "bob"])
+pays : table(id:[2, 2], amount:[10, 15])
+print("left join on id:")
+print(people left join pays on id)
+
 # =============================================================================
 # gfx_demo.ie
 # =============================================================================

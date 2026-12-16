@@ -210,7 +210,8 @@ static Node *parse_asof_comma(Lexer *l);
 static Node *parse_query_kw(Lexer *l, Token kw);
 static Node *parse_create_table(Lexer *l);
 static Node *parse_insert(Lexer *l);
-static Node *parse_join(Lexer *l, Node *left);
+static Node *parse_join(Lexer *l, Node *left, int is_left);
+static int peek_left_join(Lexer *l);
 static Node *parse_union_outer(Lexer *l, Node *left, int ntype);
 static Node *parse_atom(Lexer *l);
 
@@ -416,14 +417,17 @@ static Node *parse_atom_body(Lexer *l) {
         int query = 0;
         if(t.type == T_DELETE_) query = nt == T_FROM_ || nt == T_WHERE_;
         else if(t.type == T_SELECT_)
-            query = nt == T_NAME_ || nt == T_STAR_ || nt == T_FROM_ || nt == T_WHERE_;
+            query = nt == T_NAME_ || nt == T_STAR_ || nt == T_FROM_ || nt == T_WHERE_
+                || nt == T_LEFT_ || nt == T_ASOF_ || nt == T_ORDER_ || nt == T_LIMIT_
+                || nt == T_ASC_ || nt == T_DESC_;
         else query = nt == T_NAME_ || nt == T_FROM_ || nt == T_BY_;
         if(query) return parse_query_kw(l, t);
         n = node_new(N_NAME); n->sval = strdup(t.sval ? t.sval : ""); return n;
     }
     case T_BY_: case T_FROM_: case T_WHERE_: case T_CREATE_:
     case T_INSERT_: case T_INTO_: case T_JOIN_: case T_ON_:
-    case T_UNION_: case T_OUTER_: case T_AS_: {
+    case T_UNION_: case T_OUTER_: case T_AS_:
+    case T_LEFT_: case T_ASOF_: case T_ORDER_: case T_LIMIT_: case T_ASC_: case T_DESC_: {
         /* SQL words are keywords in a statement and names elsewhere (#152, #184). */
         const char *spell = NULL;
         switch(t.type) {
@@ -434,6 +438,9 @@ static Node *parse_atom_body(Lexer *l) {
         case T_INTO_: spell = "into"; break; case T_JOIN_: spell = "join"; break;
         case T_ON_: spell = "on"; break; case T_UNION_: spell = "union"; break;
         case T_OUTER_: spell = "outer"; break; case T_AS_: spell = "as"; break;
+        case T_LEFT_: spell = "left"; break; case T_ASOF_: spell = "asof"; break;
+        case T_ORDER_: spell = "order"; break; case T_LIMIT_: spell = "limit"; break;
+        case T_ASC_: spell = "asc"; break; case T_DESC_: spell = "desc"; break;
         }
         n = node_new(N_NAME); n->sval = strdup(spell); return n;
     }
@@ -833,8 +840,16 @@ static Node *parse_ternary(Lexer *l) {
     }
     return n;
 }
+static int tok_is_colname(int t) {
+    return t == T_NAME_ || t == T_LEFT_ || t == T_ASOF_ || t == T_ORDER_ || t == T_LIMIT_
+        || t == T_ASC_ || t == T_DESC_;
+}
+static int col_clause_end(int t) {
+    return t == T_FROM_ || t == T_WHERE_ || t == T_BY_ || t == T_ORDER_ || t == T_LIMIT_
+        || t == T_COMMA_ || t == T_NEWLINE_ || t == T_SEMI_ || t == T_EOF_ || t == T_DEDENT_;
+}
 static int is_sql_agg_kw(const char *s) {
-    static const char *kws[] = {"count", "sum", "avg", "min", "max", NULL};
+    static const char *kws[] = {"count", "sum", "avg", "min", "max", "first", "last", NULL};
     for (int k = 0; kws[k]; k++) {
         if (!strcmp(s, kws[k])) {
             return 1;
@@ -842,8 +857,24 @@ static int is_sql_agg_kw(const char *s) {
     }
     return 0;
 }
+static Node *agg_call_node(const char *kw, Node *arg) {
+    Node *call = node_new(N_CALL);
+    Node *fn = node_new(N_NAME);
+    fn->sval = strdup(kw);
+    node_add(call, fn);
+    node_add(call, arg);
+    return call;
+}
+static Node *parse_agg_arg(Lexer *l) {
+    if (col_clause_end(lex_peek(l).type)) {
+        parse_fail("select: aggregate needs a column or expression");
+        return node_new(N_NONE);
+    }
+    return parse_ternary(l);
+}
 static void parse_select_col(Lexer *l, Node *cols) {
-    if (lex_peek(l).type != T_NAME_) {
+    int pt = lex_peek(l).type;
+    if (pt != T_NAME_ && !tok_is_colname(pt)) {
         node_add(cols, parse_expr(l));
         return;
     }
@@ -851,42 +882,43 @@ static void parse_select_col(Lexer *l, Node *cols) {
     /* name: expr is a computed column. sum amount has no colon, so it stays an aggregate. */
     if (lex_peek(l).type == T_COLON_) {
         lex_next(l);
-        if (is_sql_agg_kw(nm.sval)) {
+        if (nm.sval && is_sql_agg_kw(nm.sval)) {
             parse_fail("select: '%s' is an aggregate; write %s <expr> without ':'", nm.sval, nm.sval);
             node_free(parse_expr(l));
             return;
         }
         Node *as = node_new(N_ASSIGN);
         Node *ln = node_new(N_NAME);
-        ln->sval = strdup(nm.sval);
+        ln->sval = strdup(nm.sval ? nm.sval : "");
         node_add(as, ln);
-        node_add(as, parse_expr(l));
+        if (lex_peek(l).type == T_NAME_ && lex_peek(l).sval && is_sql_agg_kw(lex_peek(l).sval)) {
+            Token ak = lex_next(l);
+            node_add(as, agg_call_node(ak.sval, parse_agg_arg(l)));
+        } else {
+            node_add(as, parse_expr(l));
+        }
         node_add(cols, as);
         return;
     }
-    Node *name = node_new(N_NAME);
-    name->sval = strdup(nm.sval);
-    if (is_sql_agg_kw(nm.sval) && lex_peek(l).type == T_NAME_) {
-        node_add(cols, name);
-        Token nm2 = lex_next(l);
-        Node *name2 = node_new(N_NAME);
-        name2->sval = strdup(nm2.sval);
-        node_add(cols, name2);
+    if (nm.type == T_NAME_ && nm.sval && is_sql_agg_kw(nm.sval) && !col_clause_end(lex_peek(l).type)) {
+        node_add(cols, agg_call_node(nm.sval, parse_agg_arg(l)));
         return;
     }
+    Node *name = node_new(N_NAME);
+    name->sval = strdup(nm.sval ? nm.sval : "");
     node_add(cols, name);
 }
 static Node *parse_by_cols(Lexer *l) {
     Node *n = node_new(N_LIST);
-    while (lex_peek(l).type == T_NAME_) {
+    while (tok_is_colname(lex_peek(l).type)) {
         Token nm = lex_next(l);
         Node *name = node_new(N_NAME);
-        name->sval = strdup(nm.sval);
+        name->sval = strdup(nm.sval ? nm.sval : "");
         node_add(n, name);
         if (lex_peek(l).type == T_COMMA_) {
             lex_next(l);
             /* Trailing comma before from/where/newline is a syntax error. */
-            if (lex_peek(l).type != T_NAME_) {
+            if (!tok_is_colname(lex_peek(l).type)) {
                 parse_fail("parse error: trailing comma in by clause");
                 node_free(n);
                 return NULL;
@@ -916,6 +948,7 @@ static Node *parse_query_kw(Lexer *l, Token kw) {
     Node *where = node_new(N_NONE);
     if (kw.type == T_SELECT_ || kw.type == T_UPDATE_ || kw.type == T_DELETE_) {
         while (lex_peek(l).type != T_FROM_ && lex_peek(l).type != T_WHERE_ &&
+               lex_peek(l).type != T_ORDER_ && lex_peek(l).type != T_LIMIT_ &&
                lex_peek(l).type != T_NEWLINE_ && lex_peek(l).type != T_EOF_) {
             if (lex_peek(l).type == T_BY_) {
                 if (kw.type != T_SELECT_) {
@@ -973,16 +1006,58 @@ static Node *parse_query_kw(Lexer *l, Token kw) {
         lex_next(l);
         node_free(from);
         from = parse_expr(l);
+        while (lex_peek(l).type == T_COMMA_) {
+            lex_next(l);
+            Node *r = node_new(N_BINOP);
+            r->op = OP_ASOF_COMMA;
+            node_add(r, from);
+            node_add(r, parse_expr(l));
+            from = r;
+        }
     }
     if (lex_peek(l).type == T_WHERE_) {
         lex_next(l);
         node_free(where);
         where = parse_expr(l);
+        if (lex_peek(l).type == T_COMMA_)
+            parse_fail("where: use and, not a comma");
+    }
+    Node *order = node_new(N_NONE);
+    Node *limit = node_new(N_NONE);
+    if (kw.type == T_SELECT_ && lex_peek(l).type == T_ORDER_) {
+        lex_next(l);
+        expect(l, T_BY_);
+        Token col = lex_next(l);
+        if (!tok_is_colname(col.type) || !col.sval) {
+            parse_fail("parse error: order by needs a column");
+        } else {
+            node_free(order);
+            order = node_new(N_NAME);
+            order->sval = strdup(col.sval);
+            order->ival = 0;
+            if (lex_peek(l).type == T_ASC_ || lex_peek(l).type == T_DESC_) {
+                order->ival = lex_peek(l).type == T_DESC_;
+                lex_next(l);
+            }
+        }
+    }
+    if (kw.type == T_SELECT_ && lex_peek(l).type == T_LIMIT_) {
+        lex_next(l);
+        Token num = lex_next(l);
+        if (num.type != T_INT_) {
+            parse_fail("parse error: limit needs an integer");
+        } else {
+            node_free(limit);
+            limit = node_new(N_INT);
+            limit->ival = num.ival;
+        }
     }
     node_add(n, from);
     node_add(n, cols);
     node_add(n, by);
     node_add(n, where);
+    node_add(n, order);
+    node_add(n, limit);
     if (delete_cols) { node_free(n); return node_new(N_NONE); }
     return n;
 }
@@ -1045,15 +1120,37 @@ static Node *parse_insert(Lexer *l) {
     eat_stmt_end(l);
     return n;
 }
-static Node *parse_join(Lexer *l, Node *left) {
+static int peek_left_join(Lexer *l) {
+    if (lex_peek(l).type != T_LEFT_) return 0;
+    Lexer saved = *l;
+    LexMark mark = lex_mark(l);
     lex_next(l);
-    Node *right = parse_expr(l);
+    int j = lex_peek(l).type == T_JOIN_;
+    lex_release(l, mark);
+    *l = saved;
+    return j;
+}
+static Node *parse_join(Lexer *l, Node *left, int is_left) {
+    lex_next(l); /* join */
+    Node *right = parse_ternary(l);
     expect(l, T_ON_);
     Token key = lex_next(l);
+    if (!tok_is_colname(key.type) || !key.sval)
+        parse_fail("parse error: join needs a column after on");
     Node *n = node_new(N_JOIN);
-    n->sval = strdup(key.sval);
+    n->ival = is_left;
+    n->sval = strdup(key.sval ? key.sval : "");
     node_add(n, left);
     node_add(n, right);
+    if (lex_peek(l).type == T_EQ_) {
+        lex_next(l);
+        Token key2 = lex_next(l);
+        if (!tok_is_colname(key2.type) || !key2.sval)
+            parse_fail("parse error: join needs a column after =");
+        Node *rn = node_new(N_NAME);
+        rn->sval = strdup(key2.sval ? key2.sval : "");
+        node_add(n, rn);
+    }
     eat_stmt_end(l);
     return n;
 }
@@ -1070,7 +1167,9 @@ static Node *parse_expr(Lexer *l) {
     Node *n = parse_ternary(l);
     for(;;) {
         int t = lex_peek(l).type;
-        if(t == T_JOIN_) n = parse_join(l, n);
+        if(t == T_JOIN_) n = parse_join(l, n, 0);
+        else if(t == T_LEFT_ && peek_left_join(l)) { lex_next(l); n = parse_join(l, n, 1); }
+        else if(t == T_ASOF_) n = parse_union_outer(l, n, N_ASOF_JOIN);
         else if(t == T_UNION_) n = parse_union_outer(l, n, N_UNION_JOIN);
         else if(t == T_OUTER_) n = parse_union_outer(l, n, N_OUTER_JOIN);
         else break;
@@ -1088,6 +1187,13 @@ static Node *parse_asof_comma(Lexer *l) {
             node_add(r,n);
             node_add(r,parse_ternary(l));
             n=r;
+        }else if(lex_peek(l).type==T_JOIN_){
+            n=parse_join(l,n,0);
+        }else if(lex_peek(l).type==T_LEFT_&&peek_left_join(l)){
+            lex_next(l);
+            n=parse_join(l,n,1);
+        }else if(lex_peek(l).type==T_ASOF_){
+            n=parse_union_outer(l,n,N_ASOF_JOIN);
         }else if(lex_peek(l).type==T_UNION_){
             lex_next(l);
             Node *r=node_new(N_UNION_JOIN);
@@ -1545,7 +1651,14 @@ static Node *parse_stmt(Lexer *l) {
     }
     Node *expr = parse_expr(l);
     if(lex_peek(l).type == T_JOIN_) {
-        return parse_join(l, expr);
+        return parse_join(l, expr, 0);
+    }
+    if(lex_peek(l).type == T_LEFT_ && peek_left_join(l)) {
+        lex_next(l);
+        return parse_join(l, expr, 1);
+    }
+    if(lex_peek(l).type == T_ASOF_) {
+        return parse_union_outer(l, expr, N_ASOF_JOIN);
     }
     if(lex_peek(l).type == T_UNION_) {
         return parse_union_outer(l, expr, N_UNION_JOIN);

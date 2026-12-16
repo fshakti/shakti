@@ -838,6 +838,28 @@ static void cmp_depth_leave(int *p) { (void)p; if (cmp_depth > 0) cmp_depth--; }
 static int cmp_scalar_t(int t) {
     return t == T_INT || t == T_FLOAT || t == T_BOOL || t == T_CHAR;
 }
+/* list[scalar or None] against one scalar or None: one bool per item. */
+static V *list_cmp_scalar(V *list, V *scalar, int op) {
+    V *r = v_bvec(list->n);
+    if (!r || r->t == T_ERR) return r ? r : v_err("out of memory");
+    for (int64_t i = 0; i < list->n; i++) {
+        V *item = list->L[i];
+        V *nil = NULL;
+        if (!item) { nil = v_nil(); item = nil; }
+        V *c = vec_cmp(item, scalar, op);
+        if (nil) v_free(nil);
+        if (!c || c->t != T_BOOL) {
+            V *err = (c && c->t == T_ERR) ? c : v_errf("cannot compare types %s and %s",
+                type_name(item->t), type_name(scalar->t));
+            if (c && c != err) v_free(c);
+            v_free(r);
+            return err;
+        }
+        r->B[i] = c->j ? 1 : 0;
+        v_free(c);
+    }
+    return r;
+}
 static V *str_cmp_scalar(V *s, V *num, int op) {
     const unsigned char *p = (const unsigned char *)(s->s ? s->s : "");
     int64_t n = (int64_t)strlen((const char *)p);
@@ -916,7 +938,9 @@ V *vec_cmp(V *a, V *b, int op) {
         default: return v_bool(0);
         }
     }
-    if(a->t==T_NIL || b->t==T_NIL) {
+    /* A list compared with None is one bool per item. A bare None against a
+     * non-list stays one bool (None = 1 is false). */
+    if((a->t==T_NIL || b->t==T_NIL) && a->t != T_LIST && b->t != T_LIST) {
         int both_nil = (a->t==T_NIL && b->t==T_NIL);
         if (both_nil) {
             int yes = op==OP_EQ || op==OP_LE || op==OP_GE;
@@ -990,6 +1014,12 @@ V *vec_cmp(V *a, V *b, int op) {
         }
         return r;
     }
+    /* A list column (a left join puts None in an int column, which makes it a
+     * list) compared with one value is one bool per item, same as a vector. */
+    if (a->t == T_LIST && (cmp_scalar_t(b->t) || b->t == T_NIL))
+        return list_cmp_scalar(a, b, op);
+    if ((cmp_scalar_t(a->t) || a->t == T_NIL) && b->t == T_LIST)
+        return list_cmp_scalar(b, a, cmp_mirror(op));
     if(a->t==T_DICT && b->t==T_DICT && (op==OP_EQ||op==OP_NE)) {
         P(a->n != b->n,v_bool(op==OP_NE))
         for(int64_t i=0;i<a->n;i++) {

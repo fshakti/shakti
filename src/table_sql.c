@@ -27,13 +27,15 @@ enum {
     COL_AVG = 3,
     COL_MIN = 4,
     COL_MAX = 5,
+    COL_FIRST = 6,
+    COL_LAST = 7,
 };
 typedef struct {
     int kind;
     char name[128];
     char src[128];
 } ColSpec;
-static int is_agg_kw(ss){static const char*kws[]={"count","sum","avg","min","max",0};int k;for(k=0;kws[k];k++)if(!strcmp(s,kws[k]))return 1;return 0;}
+static int is_agg_kw(ss){static const char*kws[]={"count","sum","avg","min","max","first","last",0};int k;for(k=0;kws[k];k++)if(!strcmp(s,kws[k]))return 1;return 0;}
 static int tbl_col_idx(V*tbl,const g0*name){int64_t k;P(!tbl||tbl->t!=T_TABLE||!name,-1)for(k=0;k<tbl->keys->n;k++)if(!strcmp(tbl->keys->L[k]->s,name))return(int)k;return-1;}
 static inline V*tbl_col(V*tbl,int idx){return(!tbl||tbl->t!=T_TABLE||idx<0||idx>=tbl->keys->n)?NULL:tbl->vals->L[idx];}
 static inline double cell_float(V*col,int64_t row){
@@ -271,30 +273,49 @@ static int parse_col_specs(V *cols, ColSpec *specs, int max_specs) {
             specs[n].kind = COL_COUNT;
             snprintf(specs[n].name, sizeof specs[n].name, "count");
             specs[n].src[0] = 0;
-            if (i + 1 < cols->n && cols->L[i + 1]->t == T_STR && !is_agg_kw(cols->L[i + 1]->s)) {
+            if (i + 1 < cols->n && cols->L[i + 1]->t == T_STR && cols->L[i + 1]->s &&
+                cols->L[i + 1]->s[0] != '=' && !is_agg_kw(cols->L[i + 1]->s)) {
                 snprintf(specs[n].src, sizeof specs[n].src, "%s", cols->L[i + 1]->s);
                 snprintf(specs[n].name, sizeof specs[n].name, "count_%s", cols->L[i + 1]->s);
                 i += 2;
             } else {
                 i += 1;
             }
+            if (i < cols->n && cols->L[i]->t == T_STR && cols->L[i]->s && cols->L[i]->s[0] == '=') {
+                snprintf(specs[n].name, sizeof specs[n].name, "%s", cols->L[i]->s + 1);
+                i++;
+            }
             n++;
             continue;
         }
-        if (!strcmp(s, "sum") || !strcmp(s, "avg") || !strcmp(s, "min") || !strcmp(s, "max")) {
-            if (i + 1 >= cols->n || cols->L[i + 1]->t != T_STR || is_agg_kw(cols->L[i + 1]->s)) {
-                return -1;
-            }
+        if (!strcmp(s, "sum") || !strcmp(s, "avg") || !strcmp(s, "min") || !strcmp(s, "max") ||
+            !strcmp(s, "first") || !strcmp(s, "last")) {
+            int bare_ends = !strcmp(s, "first") || !strcmp(s, "last");
+            int has_src = i + 1 < cols->n && cols->L[i + 1]->t == T_STR && cols->L[i + 1]->s &&
+                          cols->L[i + 1]->s[0] != '=' && !is_agg_kw(cols->L[i + 1]->s);
+            /* first/last are aggregates only with the "=alias" marker. Without it,
+             * `select first, name` is two columns. sum/avg/min/max still need an argument. */
+            int marked = bare_ends && has_src && i + 2 < cols->n && cols->L[i + 2]->t == T_STR &&
+                         cols->L[i + 2]->s && cols->L[i + 2]->s[0] == '=';
+            if (has_src && (!bare_ends || marked)) {
             specs[n].kind = !strcmp(s, "sum") ? COL_SUM :
                              !strcmp(s, "avg") ? COL_AVG :
-                             !strcmp(s, "min") ? COL_MIN : COL_MAX;
+                             !strcmp(s, "min") ? COL_MIN :
+                             !strcmp(s, "max") ? COL_MAX :
+                             !strcmp(s, "first") ? COL_FIRST : COL_LAST;
             snprintf(specs[n].src, sizeof specs[n].src, "%s", cols->L[i + 1]->s);
             /* A lone aggregate keeps the source column name. A second aggregate
-             * on that same name is prefixed below. */
+             * on that same name is prefixed below. "=alias" overrides the name. */
             snprintf(specs[n].name, sizeof specs[n].name, "%s", cols->L[i + 1]->s);
             i += 2;
+            if (i < cols->n && cols->L[i]->t == T_STR && cols->L[i]->s && cols->L[i]->s[0] == '=') {
+                snprintf(specs[n].name, sizeof specs[n].name, "%s", cols->L[i]->s + 1);
+                i++;
+            }
             n++;
             continue;
+            }
+            if (!bare_ends) return -1;
         }
         specs[n].kind = COL_NAME;
         snprintf(specs[n].name, sizeof specs[n].name, "%s", s);
@@ -319,7 +340,9 @@ static int parse_col_specs(V *cols, ColSpec *specs, int max_specs) {
             const char *pfx = specs[i].kind == COL_SUM ? "sum" :
                               specs[i].kind == COL_AVG ? "avg" :
                               specs[i].kind == COL_MIN ? "min" :
-                              specs[i].kind == COL_MAX ? "max" : "count";
+                              specs[i].kind == COL_MAX ? "max" :
+                              specs[i].kind == COL_FIRST ? "first" :
+                              specs[i].kind == COL_LAST ? "last" : "count";
             char tmp[128];
             snprintf(tmp, sizeof tmp, "%s_%s", pfx, specs[i].src[0] ? specs[i].src : "x");
             snprintf(specs[i].name, sizeof specs[i].name, "%s", tmp);
@@ -789,6 +812,7 @@ static int parse_by_names(V *by, const char **names, int max_names) {
 static int agg_by_builtin(V *tbl, const ColSpec *spec) {
     V *src = spec->src[0] ? tbl_col(tbl, tbl_col_idx(tbl, spec->src)) : NULL;
     if (!src) return 0;
+    if (spec->kind == COL_FIRST || spec->kind == COL_LAST) return 1;
     if (spec->kind == COL_MIN || spec->kind == COL_MAX) return src->t != T_FVEC;
     return agg_needs_sum(spec->kind) && (src->t == T_LIST || src->t == T_CVEC || is_mat_t(src->t));
 }
@@ -1502,6 +1526,20 @@ static int group_rows(GroupRows *gr, const int64_t *gid, int64_t nr, int64_t ng)
    builtin. */
 static V *group_agg_col(V *col, const int64_t *gid, int64_t nr, int64_t ng, int kind, GroupRows *gr) {
     if (!col) return NULL;
+    if (kind == COL_FIRST || kind == COL_LAST) {
+        if (group_rows(gr, gid, nr, ng) != 0) return NULL;
+        V *r = v_list(ng);
+        for (int64_t g = 0, start = 0; g < ng; g++) {
+            int64_t n = gr->end[g] - start;
+            if (n <= 0) r->L[g] = v_nil();
+            else {
+                int64_t row = kind == COL_FIRST ? gr->rows[start] : gr->rows[start + n - 1];
+                r->L[g] = col_get(col, row);
+            }
+            start = gr->end[g];
+        }
+        return r;
+    }
     int is_min = kind == COL_MIN;
     if (col->t == T_IVEC && (kind == COL_MIN || kind == COL_MAX)) {
         V *r = v_ivec(ng);
@@ -1813,6 +1851,73 @@ static V *select_computed_project(V *from, V *cols, V *mask, int from_shared) {
     }
     return result;
 }
+static V *as_one_col(V *scalar) {
+    if (!scalar) return v_list(1);
+    if (scalar->t == T_ERR) return scalar;
+    if (scalar->t == T_INT) {
+        V *c = v_ivec(1);
+        c->J[0] = scalar->j;
+        v_free(scalar);
+        return c;
+    }
+    if (scalar->t == T_FLOAT) {
+        V *c = v_fvec(1);
+        c->F[0] = scalar->f;
+        v_free(scalar);
+        return c;
+    }
+    if (scalar->t == T_BOOL) {
+        V *c = v_bvec(1);
+        c->B[0] = scalar->j ? 1 : 0;
+        v_free(scalar);
+        return c;
+    }
+    V *c = v_list(1);
+    c->L[0] = scalar;
+    return c;
+}
+/* Aggregates with no by: one group over every filtered row. */
+static V *tbl_agg_one(V *from, ColSpec *specs, int nspecs) {
+    V *keys = v_list(nspecs);
+    V *data = v_list(nspecs);
+    for (int i = 0; i < nspecs; i++) {
+        const char *nm = specs[i].kind == COL_COUNT && !specs[i].src[0] ? "count" : specs[i].name;
+        keys->L[i] = v_str(nm);
+        if (specs[i].kind == COL_COUNT) {
+            V *c = v_ivec(1);
+            c->J[0] = from->n;
+            data->L[i] = c;
+            continue;
+        }
+        V *src = specs[i].src[0] ? tbl_col(from, tbl_col_idx(from, specs[i].src)) : NULL;
+        if (!src) {
+            v_free(keys); v_free(data);
+            return v_errf("select: unknown column '%s'", specs[i].src);
+        }
+        if (from->n == 0 && (specs[i].kind == COL_FIRST || specs[i].kind == COL_LAST)) {
+            data->L[i] = v_list(1);
+            data->L[i]->L[0] = v_nil();
+            continue;
+        }
+        if (specs[i].kind == COL_FIRST || specs[i].kind == COL_LAST) {
+            int64_t row = specs[i].kind == COL_FIRST ? 0 : from->n - 1;
+            V *cell = col_get(src, row);
+            data->L[i] = as_one_col(cell);
+            continue;
+        }
+        const char *fn = specs[i].kind == COL_SUM ? "sum" :
+                         specs[i].kind == COL_AVG ? "avg" :
+                         specs[i].kind == COL_MIN ? "min" : "max";
+        V *arg = src;
+        V *got = builtin_call(fn, &arg, 1, NULL, NULL, 0, NULL);
+        if (!got || got->t == T_ERR) {
+            v_free(keys); v_free(data);
+            return got ? got : v_err("select: aggregate failed");
+        }
+        data->L[i] = as_one_col(got);
+    }
+    return v_table_own(keys, data);
+}
 V *table_sql_select(V *from, V *cols, V *by, V *where) {
     if (!from || from->t == T_ERR) {
         return from ? v_ref(from) : v_err("select: missing table");
@@ -1878,8 +1983,9 @@ V *table_sql_select(V *from, V *cols, V *by, V *where) {
             }
         }
         if (has_agg) {
+            result = tbl_agg_one(filtered, specs, nspecs);
             if (free_filtered) v_free(filtered);
-            return v_err("select: aggregates require by");
+            return result;
         }
         V *names = v_list(nspecs);
         for (int i = 0; i < nspecs; i++) {
@@ -2510,9 +2616,62 @@ V *table_sql_insert(V *table, V *cols, V *vals) {
     if (free_vals_list) v_free(vals_list);
     return v_table_own(v_copy(table->keys), new_data);
 }
+static void sort_swap(int64_t *idx, int64_t i, int64_t j) {
+    int64_t t = idx[i];
+    idx[i] = idx[j];
+    idx[j] = t;
+}
+static int sort_before(V *col, int64_t i, int64_t j, int desc) {
+    V *a = col_get(col, i);
+    V *b = col_get(col, j);
+    int c = compare_v(a, b);
+    v_free(a);
+    v_free(b);
+    if (desc) c = -c;
+    return c < 0;
+}
+static void sort_sift(int64_t *idx, int64_t n, int64_t root, V *col, int desc) {
+    for (;;) {
+        int64_t left = root * 2 + 1, right = left + 1, best = root;
+        if (left < n && sort_before(col, idx[best], idx[left], desc)) best = left;
+        if (right < n && sort_before(col, idx[best], idx[right], desc)) best = right;
+        if (best == root) break;
+        sort_swap(idx, root, best);
+        root = best;
+    }
+}
+static V *table_gather_rows(V *t, const int64_t *idx, int64_t n) {
+    int64_t nc = t->keys->n;
+    V *data = v_list(nc);
+    for (int64_t c = 0; c < nc; c++)
+        data->L[c] = col_take(t->vals->L[c], idx, n);
+    return v_table_own(v_ref(t->keys), data);
+}
+V *table_order_limit(V *tbl, const char *col, int desc, int has_limit, int64_t limit) {
+    if (!tbl || tbl->t != T_TABLE) return tbl ? v_ref(tbl) : v_err("order: need table");
+    if (has_limit && limit < 0) return v_err("limit: need a non-negative integer");
+    int64_t n = tbl->n;
+    int64_t *idx = malloc((size_t)(n ? n : 1) * sizeof(int64_t));
+    if (!idx) return v_err("order: out of memory");
+    for (int64_t i = 0; i < n; i++) idx[i] = i;
+    if (col && col[0]) {
+        int ci = tbl_col_idx(tbl, col);
+        if (ci < 0) { free(idx); return v_errf("order: unknown column '%s'", col); }
+        V *src = tbl->vals->L[ci];
+        for (int64_t start = n / 2 - 1; start >= 0; start--)
+            sort_sift(idx, n, start, src, desc);
+        for (int64_t end = n - 1; end > 0; end--) {
+            sort_swap(idx, 0, end);
+            sort_sift(idx, end, 0, src, desc);
+        }
+    }
+    int64_t keep = n;
+    if (has_limit && limit < keep) keep = limit;
+    V *r = table_gather_rows(tbl, idx, keep);
+    free(idx);
+    return r;
+}
 V *table_sql_join(V *left, V *right, V *on_col) {
-    (void)left;
-    (void)right;
-    (void)on_col;
-    return v_err("join not implemented");
+    const char *k = on_col && on_col->t == T_STR ? on_col->s : NULL;
+    return table_join_on(left, right, k, k, 2);
 }

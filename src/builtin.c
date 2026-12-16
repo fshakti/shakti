@@ -1128,9 +1128,6 @@ static V *bi_bin(V**a,in){
 }
 
 /* Dyadic `,` / `union` / `outer` table joins and list `union`. */
-static int asof_time_key_name(const char *s){
-    return s && (!strcmp(s,"time") || !strcmp(s,"time_ns"));
-}
 static int asof_col_named(V *tbl,const char *name){
     if(!tbl||tbl->t!=T_TABLE||!name)return 0;
     for(int64_t i=0;i<tbl->keys->n;i++)
@@ -1174,13 +1171,26 @@ static V *asof_gather_col(V *col,const int64_t *idx,int64_t n){
     for(int64_t i=0;i<n;i++)r->L[i]=asof_cell(col,idx[i]);
     return r;
 }
+static int keys_has_name(V *keys,int64_t n,const char *s){
+    for(int64_t i=0;i<n;i++)
+        if(keys->L[i]&&keys->L[i]->t==T_STR&&!strcmp(keys->L[i]->s,s))return 1;
+    return 0;
+}
+/* A payload name already on the left is kept as name_2, name_3, ... */
+static V *join_fresh_name(V *keys,int64_t n,const char *s){
+    if(!keys_has_name(keys,n,s))return v_str(s);
+    char buf[256];
+    for(int k=2;k<100000;k++){
+        snprintf(buf,sizeof buf,"%s_%d",s,k);
+        if(!keys_has_name(keys,n,buf))return v_str(buf);
+    }
+    return v_str(s);
+}
 static V *table_asof_join_impl(V *left,V *right){
     V *lt=left->vals->L[0],*rt=right->vals->L[0];
     for(int64_t c=1;c<right->keys->n;c++){
         V *name=right->keys->L[c];
-        if(name->t!=T_STR)return v_err(",: right column name must be string");
-        if(asof_col_named(left,name->s))
-            return v_errf(",: duplicate payload column '%s'",name->s);
+        if(name->t!=T_STR)return v_err("asof: right column name must be string");
     }
     int64_t *idx=malloc((size_t)(left->n?left->n:1)*sizeof(int64_t));
     if(!idx)return v_err(",: allocation failed");
@@ -1193,7 +1203,8 @@ static V *table_asof_join_impl(V *left,V *right){
         data->L[out]=col_copy(left->vals->L[c]);
     }
     for(int64_t c=1;c<right->keys->n;c++,out++){
-        keys->L[out]=v_ref(right->keys->L[c]);
+        V *name=right->keys->L[c];
+        keys->L[out]=join_fresh_name(keys,out,name->s);
         data->L[out]=asof_gather_col(right->vals->L[c],idx,left->n);
     }
     free(idx);
@@ -1234,15 +1245,6 @@ static int join_keys_match(V *left,V *right,const char **err){
     if(lt->t!=rt->t){*err="first column types must match";return 0;}
     if(lt->t!=T_IVEC&&lt->t!=T_FVEC&&lt->t!=T_LIST){*err="join key must be ivec, fvec, or list";return 0;}
     return 1;
-}
-static V *join_check_payload_dups(V *left,V *right,const char *op){
-    for(int64_t c=1;c<right->keys->n;c++){
-        V *name=right->keys->L[c];
-        if(name->t!=T_STR)return v_errf("%s: right column name must be string",op);
-        if(asof_col_named(left,name->s))
-            return v_errf("%s: duplicate payload column '%s'",op,name->s);
-    }
-    return NULL;
 }
 static int join_cell_is_nil(V *v){return !v||v->t==T_NIL;}
 /* Grow join index buffers with overflow + NULL checks. Returns 0 on failure. */
@@ -1314,7 +1316,8 @@ static V *join_build_from_pairs(V *left,V *right,const int64_t *lidx,const int64
         data->L[out]=asof_gather_col(left->vals->L[c],lidx,nout);
     }
     for(int64_t c=1;c<right->keys->n;c++,out++){
-        keys->L[out]=v_ref(right->keys->L[c]);
+        V *name=right->keys->L[c];
+        keys->L[out]=name&&name->t==T_STR?join_fresh_name(keys,out,name->s):v_str("col");
         data->L[out]=asof_gather_col(right->vals->L[c],ridx,nout);
     }
     V *r=v_table(keys,data);
@@ -1322,19 +1325,21 @@ static V *join_build_from_pairs(V *left,V *right,const int64_t *lidx,const int64
     return r;
 }
 static V *join_equi_i64(V *left,V *right,int mode){
-    /* mode: 0=auto (left if unique else inner), 1=force left, 2=force inner, 3=outer */
+    /* mode: 0=auto (left if unique else inner), 1=first-match left, 2=inner,
+     * 3=outer, 4=left (keep misses, expand every match). */
     V *lt=left->vals->L[0],*rt=right->vals->L[0];
     JoinI64Pair *rp=malloc((size_t)(right->n?right->n:1)*sizeof(JoinI64Pair));
     if(!rp)return v_err("join: allocation failed");
     for(int64_t i=0;i<right->n;i++){rp[i].key=rt->J[i];rp[i].row=i;}
     qsort(rp,(size_t)right->n,sizeof(JoinI64Pair),join_i64_pair_cmp);
     int unique=join_i64_unique(rp,right->n);
-    int do_left=(mode==1)||(mode==0&&unique);
-    int do_inner=(mode==2)||(mode==0&&!unique);
+    int first_only=(mode==1)||(mode==0&&unique);
+    int expand=(mode==2)||(mode==3)||(mode==4)||(mode==0&&!unique);
+    int miss=(mode==1)||(mode==3)||(mode==4)||(mode==0&&unique);
     int do_outer=(mode==3);
 
     int64_t cap=0;
-    if(!join_init_cap(left->n,right->n,do_inner||do_outer,&cap)){
+    if(!join_init_cap(left->n,right->n,expand,&cap)){
         free(rp);return v_err("join: output too large");
     }
     int64_t *lidx=malloc((size_t)cap*sizeof(int64_t));
@@ -1352,13 +1357,13 @@ static V *join_equi_i64(V *left,V *right,int mode){
         int64_t lo=join_i64_lower(rp,right->n,key);
         int64_t hi=join_i64_upper(rp,right->n,key);
         if(lo>=hi){
-            if(do_left||do_outer){
+            if(miss){
                 if(!join_grow_idx(&lidx,&ridx,&cap,nout+1)){
                     free(rp);free(lidx);free(ridx);free(rmatched);return v_err("join: allocation failed");
                 }
                 lidx[nout]=i;ridx[nout]=-1;nout++;
             }
-        }else if(do_left){
+        }else if(first_only){
             if(!join_grow_idx(&lidx,&ridx,&cap,nout+1)){
                 free(rp);free(lidx);free(ridx);free(rmatched);return v_err("join: allocation failed");
             }
@@ -1383,8 +1388,6 @@ static V *join_equi_i64(V *left,V *right,int mode){
             lidx[nout]=-1;ridx[nout]=j;nout++;
         }
     }
-    V *err=join_check_payload_dups(left,right,do_outer?"outer":",");
-    if(err){free(rp);free(lidx);free(ridx);free(rmatched);return err;}
     V *r=join_build_from_pairs(left,right,lidx,ridx,nout);
     free(rp);free(lidx);free(ridx);free(rmatched);
     return r;
@@ -1431,10 +1434,10 @@ static V *join_equi_generic(V *left,V *right,int mode){
     V *lt=left->vals->L[0],*rt=right->vals->L[0];
     if(lt->t==T_IVEC)return join_equi_i64(left,right,mode);
     int unique=join_key_unique_generic(rt);
-    int do_left=(mode==1)||(mode==0&&unique);
-    int do_inner=(mode==2)||(mode==0&&!unique);
+    int first_only=(mode==1)||(mode==0&&unique);
+    int miss=(mode==1)||(mode==3)||(mode==4)||(mode==0&&unique);
     int do_outer=(mode==3);
-    (void)do_inner;
+    (void)unique;
     int64_t cap=0;
     if(!join_init_cap(left->n,right->n,0,&cap))
         return v_err("join: output too large");
@@ -1450,7 +1453,7 @@ static V *join_equi_generic(V *left,V *right,int mode){
         int64_t j=0;
         while((j=join_find_list(rt,needle,j))>=0){
             found=1;
-            if(do_left){
+            if(first_only){
                 if(!join_grow_idx(&lidx,&ridx,&cap,nout+1)){
                     v_free(needle);free(lidx);free(ridx);free(rmatched);return v_err("join: allocation failed");
                 }
@@ -1467,7 +1470,7 @@ static V *join_equi_generic(V *left,V *right,int mode){
             }
         }
         v_free(needle);
-        if(!found&&(do_left||do_outer)){
+        if(!found&&(miss||do_outer)){
             if(!join_grow_idx(&lidx,&ridx,&cap,nout+1)){
                 free(lidx);free(ridx);free(rmatched);return v_err("join: allocation failed");
             }
@@ -1483,46 +1486,80 @@ static V *join_equi_generic(V *left,V *right,int mode){
             lidx[nout]=-1;ridx[nout]=j;nout++;
         }
     }
-    V *err=join_check_payload_dups(left,right,do_outer?"outer":",");
-    if(err){free(lidx);free(ridx);free(rmatched);return err;}
     V *r=join_build_from_pairs(left,right,lidx,ridx,nout);
     free(lidx);free(ridx);free(rmatched);
     return r;
 }
-static int join_is_asof_shape(V *left,V *right){
-    if(!left||!right||left->t!=T_TABLE||right->t!=T_TABLE)return 0;
-    if(left->keys->n<1||right->keys->n<1)return 0;
-    V *lk=left->keys->L[0],*rk=right->keys->L[0];
-    if(lk->t!=T_STR||rk->t!=T_STR||strcmp(lk->s,rk->s)||!asof_time_key_name(lk->s))return 0;
-    V *lt=left->vals->L[0],*rt=right->vals->L[0];
-    /* Matching time/time_ns ivec columns are asof. Unsorted keys are an error
-     * from table_asof_comma_join, not a silent equi join. */
-    return lt->t==T_IVEC&&rt->t==T_IVEC;
-}
 V *table_asof_comma_join(V *left,V *right){
     if(!left||!right||left->t!=T_TABLE||right->t!=T_TABLE)
-        return v_err(",: asof join requires two tables");
+        return v_err("asof: join requires two tables");
     if(left->keys->n<1||right->keys->n<1)
-        return v_err(",: both tables must be keyed by time");
+        return v_err("asof: both tables need a first column");
     V *lk=left->keys->L[0],*rk=right->keys->L[0];
-    if(lk->t!=T_STR||rk->t!=T_STR||strcmp(lk->s,rk->s)||!asof_time_key_name(lk->s))
-        return v_err(",: first column of both tables must be the same time/time_ns key");
+    if(lk->t!=T_STR||rk->t!=T_STR||strcmp(lk->s,rk->s))
+        return v_err("asof: first column names must match");
     V *lt=left->vals->L[0],*rt=right->vals->L[0];
     if(lt->t!=T_IVEC||rt->t!=T_IVEC)
-        return v_err(",: time keys must be integer vectors");
+        return v_err("asof: first columns must be integer vectors");
     if(!asof_ascending_i64(lt)||!asof_ascending_i64(rt))
-        return v_err(",: both time keys must be sorted ascending");
+        return v_err("asof: both first columns must be sorted ascending");
     return table_asof_join_impl(left,right);
 }
 V *table_comma_join(V *left,V *right){
     if(!left||!right||left->t!=T_TABLE||right->t!=T_TABLE)
         return v_err(",: join requires two tables");
-    if(join_is_asof_shape(left,right))
-        return table_asof_comma_join(left,right);
     const char *err=NULL;
     if(!join_keys_match(left,right,&err))
         return v_errf(",: %s",err?err:"bad join keys");
-    return join_equi_generic(left,right,0);
+    return join_equi_generic(left,right,2);
+}
+static int table_col_index(V *t,const char *name){
+    if(!t||t->t!=T_TABLE||!name||!t->keys)return -1;
+    for(int64_t i=0;i<t->keys->n;i++)
+        if(t->keys->L[i]&&t->keys->L[i]->t==T_STR&&!strcmp(t->keys->L[i]->s,name))return (int)i;
+    return -1;
+}
+/* Key column moved to the front and named key_name. Other columns keep their order. */
+static V *table_key_front(V *t,int key_idx,const char *key_name){
+    int64_t nc=t->keys->n;
+    V *keys=v_list(nc),*data=v_list(nc);
+    keys->L[0]=v_str(key_name);
+    data->L[0]=v_ref(t->vals->L[key_idx]);
+    int64_t o=1;
+    for(int64_t c=0;c<nc;c++){
+        if(c==key_idx)continue;
+        keys->L[o]=v_ref(t->keys->L[c]);
+        data->L[o]=v_ref(t->vals->L[c]);
+        o++;
+    }
+    V *r=v_table(keys,data);
+    v_free(keys);v_free(data);
+    return r;
+}
+V *table_join_on(V *left,V *right,const char *lkey,const char *rkey,int mode){
+    if(!left||!right||left->t!=T_TABLE||right->t!=T_TABLE)
+        return v_err("join: requires two tables");
+    if(!lkey||!lkey[0])return v_err("join: missing key");
+    if(!rkey||!rkey[0])rkey=lkey;
+    int li=table_col_index(left,lkey),ri=table_col_index(right,rkey);
+    if(li<0)return v_errf("join: unknown column '%s'",lkey);
+    if(ri<0)return v_errf("join: unknown column '%s'",rkey);
+    V *L=table_key_front(left,li,lkey);
+    V *R=table_key_front(right,ri,lkey);
+    if(!L||L->t==T_ERR||!R||R->t==T_ERR){
+        V *err=L&&L->t==T_ERR?L:(R&&R->t==T_ERR?R:v_err("join: bad table"));
+        if(L&&L!=err)v_free(L);
+        if(R&&R!=err)v_free(R);
+        return err;
+    }
+    const char *err=NULL;
+    if(!join_keys_match(L,R,&err)){
+        v_free(L);v_free(R);
+        return v_errf("join: %s",err?err:"bad join keys");
+    }
+    V *r=join_equi_generic(L,R,mode);
+    v_free(L);v_free(R);
+    return r;
 }
 V *table_outer_join(V *left,V *right){
     const char *err=NULL;
@@ -2451,6 +2488,7 @@ static V *bi_shape(V**a,in){
     V*r=v_list(2);r->L[0]=v_int(a[0]->n);r->L[1]=v_int(mat_cols(a[0]));return r;}
 static V *bi_head(V**a,in){
     P(n<1,v_nil())int64_t cnt=n>=2&&a[1]->t==T_INT?a[1]->j:5;V*v=a[0];
+    if(v&&v->t==T_ERR)return v_ref(v);
     if(cnt<0)cnt=0;
     if(v->t==T_IVEC){int64_t m=cnt<v->n?cnt:v->n;V*r=v_ivec(m);memcpy(r->J,v->J,m*8);return r;}
     if(v->t==T_FVEC){int64_t m=cnt<v->n?cnt:v->n;V*r=v_fvec(m);memcpy(r->F,v->F,m*8);return r;}
@@ -2473,6 +2511,7 @@ static V *bi_head(V**a,in){
     return v_nil();}
 static V *bi_tail(V**a,in){
     P(n<1,v_nil())int64_t cnt=n>=2&&a[1]->t==T_INT?a[1]->j:5;V*v=a[0];
+    if(v&&v->t==T_ERR)return v_ref(v);
     if(cnt<0)cnt=0;
     int64_t start=v->n>cnt?v->n-cnt:0,m=v->n-start;
     if(v->t==T_IVEC){V*r=v_ivec(m);memcpy(r->J,v->J+start,m*8);return r;}
