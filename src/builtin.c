@@ -1870,7 +1870,7 @@ static V *call_sort_key(V *fn, V *item, Env *e) {
     }
     return rv ? rv : v_nil();
 }
-static V *permute_by_index(V *src, const SortKey *ord, const char *who) {
+static V *permute_by_idx(V *src, const int64_t *idx, const char *who) {
     int64_t n = src->n, i;
     V *r = v_copy(src);
     if (n <= 1) return r;
@@ -1878,7 +1878,7 @@ static V *permute_by_index(V *src, const SortKey *ord, const char *who) {
         V **tmp = try_calloc((size_t)n, sizeof(V *));
         if (!tmp) { v_free(r); return v_errf("%s: out of memory", who); }
         memcpy(tmp, r->L, (size_t)n * sizeof(V *));
-        for (i = 0; i < n; i++) r->L[i] = tmp[ord[i].i];
+        for (i = 0; i < n; i++) r->L[i] = tmp[idx[i]];
         free(tmp);
         return r;
     }
@@ -1886,7 +1886,7 @@ static V *permute_by_index(V *src, const SortKey *ord, const char *who) {
         int64_t *tmp = try_calloc((size_t)n, sizeof(int64_t));
         if (!tmp) { v_free(r); return v_errf("%s: out of memory", who); }
         memcpy(tmp, r->J, (size_t)n * sizeof(int64_t));
-        for (i = 0; i < n; i++) r->J[i] = tmp[ord[i].i];
+        for (i = 0; i < n; i++) r->J[i] = tmp[idx[i]];
         free(tmp);
         return r;
     }
@@ -1894,7 +1894,7 @@ static V *permute_by_index(V *src, const SortKey *ord, const char *who) {
         double *tmp = try_calloc((size_t)n, sizeof(double));
         if (!tmp) { v_free(r); return v_errf("%s: out of memory", who); }
         memcpy(tmp, r->F, (size_t)n * sizeof(double));
-        for (i = 0; i < n; i++) r->F[i] = tmp[ord[i].i];
+        for (i = 0; i < n; i++) r->F[i] = tmp[idx[i]];
         free(tmp);
         return r;
     }
@@ -1902,12 +1902,61 @@ static V *permute_by_index(V *src, const SortKey *ord, const char *who) {
         unsigned char *tmp = try_calloc((size_t)n, 1);
         if (!tmp) { v_free(r); return v_errf("%s: out of memory", who); }
         memcpy(tmp, r->B, (size_t)n);
-        for (i = 0; i < n; i++) r->B[i] = tmp[ord[i].i];
+        for (i = 0; i < n; i++) r->B[i] = tmp[idx[i]];
         free(tmp);
         return r;
     }
     v_free(r);
     return v_errf("%s: unsupported type", who);
+}
+/* Builtin abs on an ivec, fvec, or cvec stores one numeric key per item.
+ * Order matches cmp_vals: int and float keys compare as doubles, NaN sorts
+ * last, and ties keep input order. abs of INT64_MIN is a float that does not
+ * fit in int64, so that vector stays on the generic path. NULL with
+ * *fallback set means the caller should use that path. */
+typedef struct { double k; int64_t i; } AbsKey;
+static int cmp_abs_key(const void *a, const void *b) {
+    const AbsKey *x = a, *y = b;
+    int xn = x->k != x->k, yn = y->k != y->k;
+    if (xn || yn) return xn - yn;
+    int c = (x->k > y->k) - (x->k < y->k);
+    if (c) return c;
+    return (x->i > y->i) - (x->i < y->i);
+}
+static V *sort_by_abs_num(V *v, const char *who, int *fallback) {
+    int64_t n = v->n, i;
+    AbsKey *keys;
+    int64_t *idx;
+    V *r;
+    *fallback = 0;
+    keys = try_calloc((size_t)n, sizeof *keys);
+    if (!keys) return v_errf("%s: out of memory", who);
+    if (v->t == T_IVEC) {
+        for (i = 0; i < n; i++) {
+            int64_t j = v->J[i];
+            if (j == INT64_MIN) { free(keys); *fallback = 1; return NULL; }
+            keys[i].k = (double)(j < 0 ? -j : j);
+            keys[i].i = i;
+        }
+    } else if (v->t == T_FVEC) {
+        for (i = 0; i < n; i++) {
+            keys[i].k = fabs(v->F[i]);
+            keys[i].i = i;
+        }
+    } else {
+        for (i = 0; i < n; i++) {
+            keys[i].k = (double)v->B[i];
+            keys[i].i = i;
+        }
+    }
+    if (n > 1) qsort(keys, (size_t)n, sizeof *keys, cmp_abs_key);
+    idx = try_calloc((size_t)n, sizeof *idx);
+    if (!idx) { free(keys); return v_errf("%s: out of memory", who); }
+    for (i = 0; i < n; i++) idx[i] = keys[i].i;
+    free(keys);
+    r = permute_by_idx(v, idx, who);
+    free(idx);
+    return r;
 }
 static V *sort_by_key(V *v, V *fn, Env *e, const char *who, int allow_cvec) {
     int64_t n, i, got;
@@ -1917,6 +1966,12 @@ static V *sort_by_key(V *v, V *fn, Env *e, const char *who, int allow_cvec) {
         return v_err(allow_cvec ? "sort: unsupported type" : "sorted(list)");
     n = v->n < 0 ? 0 : v->n;
     if (n == 0) return v_copy(v);
+    if (fn->n == -1 && fn->s && !strcmp(fn->s, "abs") &&
+        (v->t == T_IVEC || v->t == T_FVEC || v->t == T_CVEC)) {
+        int fallback = 0;
+        V *fast = sort_by_abs_num(v, who, &fallback);
+        if (!fallback) return fast;
+    }
     ord = try_calloc((size_t)n, sizeof *ord);
     if (!ord) return v_errf("%s: out of memory", who);
     for (i = 0, got = 0; i < n; i++) {
@@ -1934,7 +1989,17 @@ static V *sort_by_key(V *v, V *fn, Env *e, const char *who, int allow_cvec) {
         }
     }
     if (n > 1) qsort(ord, (size_t)n, sizeof *ord, cmp_sort_key);
-    r = permute_by_index(v, ord, who);
+    {
+        int64_t *idx = try_calloc((size_t)n, sizeof *idx);
+        if (!idx) {
+            for (i = 0; i < n; i++) v_free(ord[i].key);
+            free(ord);
+            return v_errf("%s: out of memory", who);
+        }
+        for (i = 0; i < n; i++) idx[i] = ord[i].i;
+        r = permute_by_idx(v, idx, who);
+        free(idx);
+    }
     for (i = 0; i < n; i++) v_free(ord[i].key);
     free(ord);
     return r;
