@@ -230,7 +230,9 @@ inlining is recovered with LTO on the default link (see [README build](README.md
 - `char(n)` builds a `char` from an int (distinct from `chr`, which returns a
   one-character `str`). `ord(s)` is the first byte of a non-empty `str`; an empty string or another type is an error
 - `int(x)` of a float truncates toward zero; a NaN, an infinity or a float outside the int range
-  (`int(1e19)`) is an error value
+  (`int(1e19)`) is an error value. `int` of a string is decimal (`int("08")` is 8, `int("05")` is 5).
+  A `0x`, `0o`, or `0b` prefix selects hex, octal, or binary. A leading zero does not. Surrounding
+  whitespace is ignored; any other trailing character is an error (`int("12a")`)
 - `float(x)` converts an int, a char (its code), a bool (`True` is `1.0`), a float, or a string that is one number, surrounding whitespace aside. No argument is `0.0`. Anything else is an error. There is no `float64` or `int64` builtin: an int and a float are 64-bit, and a vector of them is `list[int]` or `list[float]`
 - `set(a, b, ...)` is a list of the arguments with duplicates dropped by `repr`, in the order they first appear. `set()` is `[]`
 - `isinstance(x, "list[int]")` and `instanceof` are the same function. A string is compared with `type(x)`. A class matches an instance of that class or a subclass. `hasattr(obj, name)` is whether a dict or a table has that key. `getattr(obj, name[, default])` reads it; a missing key is `None`, or `default` when one is passed. On another type, `hasattr` is `False` and `getattr` is `None`
@@ -850,21 +852,21 @@ j : t join u on id
 | Delete | `delete from t where expr` (no column list; `delete from t` deletes every row) |
 | Create | `create table name (col: default, ...)` |
 | Insert | `insert into name (cols...) values (...)` |
-| Join | `t1 join t2 on col` *(not yet implemented)* |
+| Join | `t1 join t2 on col`, `t1 left join t2 on col`, `t1 join t2 on lkey = rkey` ([Table joins](#table-joins)) |
 
 `insert` names each column at most once: `insert into u (id, id) values (1, 2)` is
 `insert: column 'id' named more than once`, and inserts nothing.
 
 The result of `select` is a new table with its own columns: replacing a cell of it (`r.a[0] : 9`) doesn't change the source table, nor the other way round. `update` and `delete` store their result in the variable they name (after `r : update … from t`, `r` and `t` are the same table), but another name that held the old table (`u : t` beforehand) keeps the old columns: a cell write through `u` doesn't reach `t`, nor the other way round. The items of a list column are still shared, as for a filtered select, so a write inside one (`r.l[2][0] : 9`) reaches the source. A column of a table built in the statement itself stays shared with the value it was built from: after `r : select from table(a: x)`, `r.a[0] : 9` changes `x`. Joins give new tables too ([Table joins](#table-joins)).
 
-`by col1, col2` groups and sorts ascending. There is no separate `group by` / `order by` clause.
+`by col1, col2` groups and sorts ascending by those columns. `order by`, `limit`, expression aggregates, `first` and `last`, and a per-row `not` in `where` are the same as in [SQL](#sql). There is no separate `group by` clause. `name: expr` together with `by` is `select: computed column with by`.
 
 A column name in `where`, and on the right of `name: expr`, is the whole column. A function that
 takes one row's value is applied with `@`. `=` of two columns of the same length is a `list[bool]`,
 one item per row, and so are `!=`, `<`, `>`, `<=` and `>=`. `where` keeps the rows whose item is
 true. A column compared with one value is one bool per row (`amount > 15`, `name = "ada"`).
 Columns of different lengths still compare as values (`=` is one `false`). `not` of a
-`list[bool]` is an error, so a per-row negation is `!=`. `(lambda a,b: a=b)@` still compares a pair per row.
+`list[bool]` is an error, except in `where`, where it flips each row. A per-row negation elsewhere is `!=`. `(lambda a,b: a=b)@` still compares a pair per row.
 `numbers`, `lastname` and `encode` here are functions the caller defines:
 
 ```ie

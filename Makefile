@@ -575,6 +575,67 @@ test: shakti
 	[ $$fail -eq 0 ] || exit 1
 	@export SHAKTI_LIB=$$PWD/$(SHAKTI_LIB_DIR); \
 	fail=0; \
+	src=`printf '%s\n' \
+	  'assert int("05") = 5' \
+	  'assert int("08") = 8' \
+	  'assert int("  12  ") = 12' \
+	  'assert int("-08") = -8' \
+	  'assert int("+0x10") = 16' \
+	  'assert int("0o10") = 8' \
+	  'assert int("0b10") = 2' \
+	  'assert int("0X10") = 16' \
+	  'assert type(int("12a")) = "error"' \
+	  'assert type(int("0o")) = "error"' \
+	  'assert type(int("08x")) = "error"' \
+	  'assert type(int("0x 10")) = "error"' \
+	  'assert type(int("0x-10")) = "error"' \
+	  'assert type(int("0x+10")) = "error"' \
+	  'assert type(int("0x0x10")) = "error"' \
+	  'assert type(int("0o-7")) = "error"'`; \
+	set +e; out=`$(SHAKTI) -c "$$src" 2>&1`; rc=$$?; set -e; \
+	if [ $$rc -ne 0 ]; then echo "FAIL: int() string base" >&2; echo "$$out" >&2; fail=1; else echo "ok: int() string base"; fi; \
+	src=`printf '%s\n' \
+	  'import sql' \
+	  'cust : table(cid:[1, 2, 3], name:["ann", "bob", "cy"])' \
+	  'ord1 : table(cid:[2, 3, 4], oid:[100, 101, 102])' \
+	  'ord2 : table(cid:[2, 3, 4, 4], oid:[100, 101, 102, 103])' \
+	  'j1 : cust,ord1' \
+	  'j2 : cust,ord2' \
+	  'assert j1.name = ["bob", "cy"]' \
+	  'assert j2.name = ["bob", "cy"]' \
+	  'l : table(time:[1, 5, 9], x:[10, 20, 30])' \
+	  'rt : table(time:[2, 6, 8], y:["a", "b", "c"])' \
+	  'comma : l,rt' \
+	  'assert len(comma.x) = 0' \
+	  'aj : l asof rt' \
+	  'assert aj.y = [None, "a", "c"]' \
+	  'a : table(k:[1, 2, 3], x:[10, 20, 30])' \
+	  'b : table(k:[2, 2, 3], y:["b1", "b2", "c"])' \
+	  'sy : select y from a,b' \
+	  'sx : select sum x by k from a,b' \
+	  'sw : select from a,b where y = "c"' \
+	  'assert sy.y = ["b1", "b2", "c"]' \
+	  'assert sx.x = [40, 30]' \
+	  'assert sw.k = [3]' \
+	  'assert type(eval("select from a where x > 15, k < 3")) = "error"' \
+	  'item : table(sku:["BKY1", "BKY1", "COL2"], qty:[1, 2, 3], unit_price:[2.5, 10.0, 2.5])' \
+	  'sm : select sum (qty * unit_price) from item' \
+	  'sp : select spent: sum qty from item' \
+	  'wh : select qty from item where (qty > 1) & (sku = "BKY1")' \
+	  'ng : select sku from item where not (qty > 1)' \
+	  'assert sm.sum = [30.0]' \
+	  'assert sp.spent = [6]' \
+	  'assert wh.qty = [2]' \
+	  'assert ng.sku = ["BKY1"]' \
+	  'e : select nosuch from item' \
+	  'assert type(head(e)) = "error"' \
+	  'top : select count sku by sku from item order by count_sku desc limit 1' \
+	  'assert top.sku = ["BKY1"]'`; \
+	set +e; out=`$(SHAKTI) -c "$$src" 2>&1`; rc=$$?; set -e; \
+	if [ $$rc -ne 0 ]; then echo "FAIL: sql join and select" >&2; echo "$$out" >&2; fail=1; else echo "ok: sql join and select"; fi; \
+	[ $$fail -eq 0 ] || exit 1
+	@export SHAKTI_LIB=$$PWD/$(SHAKTI_LIB_DIR); \
+	fail=0; \
 	src=`printf '%s\n' 'import stem' 'ident : stem.si_sdr([1.0, 0.0, -1.0], [1.0, 0.0, -1.0])' 'assert(ident > 40.0)'`; \
 	set +e; out=`$(SHAKTI) -c "$$src" 2>&1`; rc=$$?; set -e; \
 	if [ $$rc -ne 0 ]; then echo "FAIL: stem.si_sdr identity" >&2; echo "$$out" >&2; fail=1; else echo "ok: stem.si_sdr identity"; fi; \

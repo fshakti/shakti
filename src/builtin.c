@@ -3,6 +3,7 @@
 #include "shakti_internal.h"
 #include "vec_kernels.h"
 #include "input.h"
+#include <errno.h>
 #include <limits.h>
 #include <math.h>
 #include <stdio.h>
@@ -480,10 +481,27 @@ static int str_num_end_ok(const char *s, const char *end) {
     W(isspace((unsigned char)*end),end++)
     return *end == 0;
 }
+/* Decimal, unless the text has an explicit 0x, 0o, or 0b prefix. A leading 0 is not octal. */
 static V *str_to_int(const char *s){
-    char *end;int64_t x=strtoll(s,&end,0);
-    P(!str_num_end_ok(s,end),v_errf("invalid literal for int(): '%.64s'",s))
-    return v_int(x);}
+    const char *p=s;
+    W(isspace((unsigned char)*p),p++)
+    int neg=0;
+    if(*p=='+'||*p=='-'){neg=*p=='-';p++;}
+    int base=10;
+    if(p[0]=='0'&&(p[1]=='x'||p[1]=='X')){base=16;p+=2;}
+    else if(p[0]=='0'&&(p[1]=='o'||p[1]=='O')){base=8;p+=2;}
+    else if(p[0]=='0'&&(p[1]=='b'||p[1]=='B')){base=2;p+=2;}
+    /* strtoull would skip space, take another sign, and in base 16 another 0x. */
+    if(!p[0]||isspace((unsigned char)*p)||*p=='+'||*p=='-'||
+       (base==16&&p[0]=='0'&&(p[1]=='x'||p[1]=='X')))
+        return v_errf("invalid literal for int(): '%.64s'",s);
+    char *end;errno=0;
+    unsigned long long mag=strtoull(p,&end,base);
+    P(!str_num_end_ok(p,end)||end==p,v_errf("invalid literal for int(): '%.64s'",s))
+    if(errno==ERANGE||mag>(unsigned long long)INT64_MAX+(neg?1ULL:0ULL))
+        return v_int(neg?INT64_MIN:INT64_MAX);
+    if(neg)return v_int(mag==(unsigned long long)INT64_MAX+1ULL?INT64_MIN:-(int64_t)mag);
+    return v_int((int64_t)mag);}
 static V *str_to_float(const char *s){
     char *end;double x=strtod(s,&end);
     P(!str_num_end_ok(s,end),v_errf("could not convert string to float: '%.64s'",s))
