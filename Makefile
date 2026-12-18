@@ -34,7 +34,8 @@ ifeq ($(UNAME_S),Darwin)
   endif
 else
   OMP_CFLAGS = -fopenmp
-  OMP_LDFLAGS = -lgomp
+  # Let the compiler select the same OpenMP runtime for parallel regions and omp_* calls.
+  OMP_LDFLAGS = -fopenmp
 endif
 
 CFLAGS := -O2 -g -Wall -Wextra -Wno-misleading-indentation -Wno-sign-compare -Wno-unused-result -Wno-format-truncation -Wno-missing-field-initializers -std=gnu11 -D_GNU_SOURCE \

@@ -226,9 +226,8 @@ static double extremum_f64(const double *d, int64_t n, int want_max) {
         int t;
         if (nt > ISL_OMP_VEC_MAX_THREADS) nt = ISL_OMP_VEC_MAX_THREADS;
         if (nt < 1) nt = 1;
-        #pragma omp parallel num_threads(nt)
-        {
-            int tid = omp_get_thread_num();
+        #pragma omp parallel for num_threads(nt)
+        for (int tid = 0; tid < nt; tid++) {
             int64_t chunk = (n + nt - 1) / nt;
             int64_t lo = (int64_t)tid * chunk;
             int64_t hi = lo + chunk;
