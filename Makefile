@@ -592,7 +592,9 @@ test: shakti
 	  'assert type(int("0x-10")) = "error"' \
 	  'assert type(int("0x+10")) = "error"' \
 	  'assert type(int("0x0x10")) = "error"' \
-	  'assert type(int("0o-7")) = "error"'`; \
+	  'assert type(int("0o-7")) = "error"' \
+	  'assert type(int("0b0b10")) = "error"' \
+	  'assert type(int("0b0B10")) = "error"'`; \
 	set +e; out=`$(SHAKTI) -c "$$src" 2>&1`; rc=$$?; set -e; \
 	if [ $$rc -ne 0 ]; then echo "FAIL: int() string base" >&2; echo "$$out" >&2; fail=1; else echo "ok: int() string base"; fi; \
 	src=`printf '%s\n' \

@@ -491,9 +491,10 @@ static V *str_to_int(const char *s){
     if(p[0]=='0'&&(p[1]=='x'||p[1]=='X')){base=16;p+=2;}
     else if(p[0]=='0'&&(p[1]=='o'||p[1]=='O')){base=8;p+=2;}
     else if(p[0]=='0'&&(p[1]=='b'||p[1]=='B')){base=2;p+=2;}
-    /* strtoull would skip space, take another sign, and in base 16 another 0x. */
+    /* strtoull would skip space, take another sign, and in base 16 or 2 another 0x or 0b. */
     if(!p[0]||isspace((unsigned char)*p)||*p=='+'||*p=='-'||
-       (base==16&&p[0]=='0'&&(p[1]=='x'||p[1]=='X')))
+       (base==16&&p[0]=='0'&&(p[1]=='x'||p[1]=='X'))||
+       (base==2&&p[0]=='0'&&(p[1]=='b'||p[1]=='B')))
         return v_errf("invalid literal for int(): '%.64s'",s);
     char *end;errno=0;
     unsigned long long mag=strtoull(p,&end,base);
