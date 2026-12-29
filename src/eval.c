@@ -713,6 +713,7 @@ static int int_expr_uses_only(Node *n, const char *iname) {
         return int_expr_uses_only(n->ch[0], iname) && int_expr_uses_only(n->ch[1], iname);
     return 0;
 }
+/* 0 on overflow, where the operators give a float. */
 static int eval_int_expr_i(Node *n, int64_t i, int64_t *out) {
     if(n->type == N_INT) { *out = n->ival; return 1; }
     if(n->type == N_NAME) { *out = i; return 1; }
@@ -720,9 +721,9 @@ static int eval_int_expr_i(Node *n, int64_t i, int64_t *out) {
         int64_t a, b;
         if(!eval_int_expr_i(n->ch[0], i, &a) || !eval_int_expr_i(n->ch[1], i, &b)) return 0;
         switch(n->op) {
-        case OP_ADD: *out = a + b; return 1;
-        case OP_SUB: *out = a - b; return 1;
-        case OP_MUL: *out = a * b; return 1;
+        case OP_ADD: return !__builtin_add_overflow(a, b, out);
+        case OP_SUB: return !__builtin_sub_overflow(a, b, out);
+        case OP_MUL: return !__builtin_mul_overflow(a, b, out);
         default: return 0;
         }
     }
@@ -732,8 +733,15 @@ static int eval_int_expr_i(Node *n, int64_t i, int64_t *out) {
  *   while (i < N):
  *       total += <int expr in i>
  *       i += 1
- * Returns a result V* if handled, or NULL to fall back to generic while.
+ * Returns a result V* if handled, or NULL to fall back to generic while, which carries on from the
+ * iteration the variables are at. Every name must hold an int in e itself: += on a name of an
+ * enclosing scope makes a local one, and a `global` name's value is in the root.
  */
+static int int_in_scope(Env *e, const char *name, int64_t *out) {
+    int slot = env_index_here(e, name);
+    if(slot < 0 || (e->kinds && e->kinds[slot] == ENV_BIND_GLOBAL)) return 0;
+    return env_get_int(e, name, out);
+}
 static V *try_fast_counting_while(Node *n, Env *e) {
     if(!n || n->nch < 2) return NULL;
     Node *cond = n->ch[0], *body = n->ch[1];
@@ -752,22 +760,33 @@ static V *try_fast_counting_while(Node *n, Env *e) {
             return NULL;
         if(!int_expr_uses_only(stmt->ch[1], iname)) return NULL;
         int64_t cur;
-        if(!env_get_int(e, stmt->ch[0]->sval, &cur)) return NULL;
+        if(strcmp(stmt->ch[0]->sval, iname) == 0) return NULL;
+        if(!int_in_scope(e, stmt->ch[0]->sval, &cur)) return NULL;
     }
     int64_t i;
-    if(!env_get_int(e, iname, &i)) return NULL;
+    if(!int_in_scope(e, iname, &i)) return NULL;
+    int ran = i < limit;
     while(i < limit) {
         for(int s = 0; s < body->nch - 1; s++) {
             Node *stmt = body->ch[s];
-            int64_t delta, cur;
-            if(!eval_int_expr_i(stmt->ch[1], i, &delta)) return NULL;
+            int64_t delta, cur, sum;
             if(!env_get_int(e, stmt->ch[0]->sval, &cur)) return NULL;
-            if(!env_set_int_inplace(e, stmt->ch[0]->sval, cur + delta)) return NULL;
+            if(!eval_int_expr_i(stmt->ch[1], i, &delta) || __builtin_add_overflow(cur, delta, &sum)) {
+                /* Undo this iteration's updates; the generic loop runs it again. */
+                while(s-- > 0) {
+                    stmt = body->ch[s];
+                    if(eval_int_expr_i(stmt->ch[1], i, &delta) && env_get_int(e, stmt->ch[0]->sval, &cur))
+                        env_set_int_inplace(e, stmt->ch[0]->sval, cur - delta);
+                }
+                env_set_int_inplace(e, iname, i);
+                return NULL;
+            }
+            if(!env_set_int_inplace(e, stmt->ch[0]->sval, sum)) return NULL;
         }
         i += 1;
     }
     if(!env_set_int_inplace(e, iname, i)) return NULL;
-    return v_nil();
+    return ran ? v_int(i) : v_nil();   /* the last statement's value, as the generic loop gives */
 }
 
 /* Lists passed into a call stay one object so append/pop inside the callee
