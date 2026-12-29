@@ -809,6 +809,20 @@ static int json_emit(V *v, char **b, size_t *n, size_t *cap, int depth) {
         }
         return json_putc(b, n, cap, ']');
     }
+    case T_IMAT: case T_FMAT: case T_BMAT: case T_CMAT: {   /* an array of its rows */
+        int64_t i;
+        if (json_putc(b, n, cap, '[') < 0) return -1;
+        for (i = 0; i < v->n; i++) {
+            V *row;
+            int rc;
+            if (i && json_putc(b, n, cap, ',') < 0) return -1;
+            row = v_mat_row(v, i);
+            rc = json_emit(row, b, n, cap, depth + 1);
+            v_free(row);
+            if (rc < 0) return rc;
+        }
+        return json_putc(b, n, cap, ']');
+    }
     case T_DICT: {
         int64_t i, first = 1;
         if (json_putc(b, n, cap, '{') < 0) return -1;
