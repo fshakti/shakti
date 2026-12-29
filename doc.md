@@ -897,6 +897,9 @@ whose items fit, and a `list` anything. `create table u (id: 0, name: "")` makes
 and `name` a `list`, so `insert into u (id, name) values ("ada", 1)` is
 `insert: column 'id' holds int, not str`.
 
+A column `insert` does not name gets `0`, `0.0`, `False` or, for a `list`, `None`; a `list[char]` gets
+`char(0)`, and a matrix a row of zeros (`False` for a `matrix[bool]`).
+
 `update` puts values in a column by the same rule (though `insert` puts in the value itself, so a
 dict it inserts is shared with its variable), or is an error and changes nothing:
 `update id : "x" from u` is `update: column 'id' holds int, not str`, whichever rows `where` picks.
