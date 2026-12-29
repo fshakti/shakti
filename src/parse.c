@@ -397,13 +397,25 @@ static Node *parse_atom_body(Lexer *l) {
                 Token p = lex_next(l);
                 Node *pn = node_new(N_NAME); pn->sval = strdup(p.sval);
                 node_add(params, pn);
-                node_add(defaults, node_new(N_PASS));
                 if(lex_peek(l).type != T_COMMA_) break;
+                node_add(defaults, node_new(N_PASS));
                 lex_next(l);
             }
         }
         expect(l, T_COLON_);
-        node_add(body, parse_ternary(l));
+        Node *expr = parse_ternary(l);
+        /* `lambda x, y:3: x + y`: a second colon makes the first expression the last parameter's
+         * default. Only the last: `f(lambda x:1, y:2)` passes a keyword argument. */
+        if(params->nch > 0) {
+            if(lex_peek(l).type == T_COLON_) {
+                lex_next(l);
+                node_add(defaults, expr);
+                expr = parse_ternary(l);
+            } else {
+                node_add(defaults, node_new(N_PASS));
+            }
+        }
+        node_add(body, expr);
         n = node_new(N_LAMBDA);
         node_add(n, params);
         node_add(n, body);
