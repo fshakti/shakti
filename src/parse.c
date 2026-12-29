@@ -666,9 +666,11 @@ static Node *parse_postfix(Lexer *l) {
     return n;
 }
 static Node *parse_power(Lexer *l) {
+    int first = lex_peek(l).type;
     Node *n = parse_postfix(l);
-    /* A folded negative literal (`-2`) is still -(2 ** …), as `-x ** 2` is (#98). */
-    if(lex_peek(l).type == T_DSTAR_ && n &&
+    /* A folded negative literal (`-2`) is still -(2 ** …), as `-x ** 2` is (#98). In `(-2) ** 2`
+     * the literal is the base: the same node, but its first token is the parenthesis. */
+    if(first != T_LPAREN_ && lex_peek(l).type == T_DSTAR_ && n &&
        ((n->type == N_INT && n->ival < 0) || (n->type == N_FLOAT && n->fval < 0))) {
         lex_next(l);
         if(n->type == N_INT) n->ival = -n->ival;
