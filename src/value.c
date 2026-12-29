@@ -884,6 +884,9 @@ const char *type_name(int t) {
     P(t >= 0 && t <= T_BMAT, names[t])
     return "unknown";
 }
+/* Lists, dicts and tables are copied all the way down. One met inside itself is not copied again: the
+ * copy holds the value itself there. A dict or table is inside itself when its keys
+ * or vals are. */
 V *v_copy(V *v) {
     P(!v,v_nil())
     switch(v->t) {
@@ -905,17 +908,21 @@ V *v_copy(V *v) {
     case T_BMAT:  { V *r=v_bmat(v->n, mat_cols(v)); memcpy(r->B,v->B,(size_t)v->n*mat_cols(v)); return r; }
     case T_CMAT:  { V *r=v_cmat(v->n, mat_cols(v)); memcpy(r->B,v->B,(size_t)v->n*mat_cols(v)); return r; }
     case T_LIST:  {
+        if(!walk_in(v)) return v_ref(v);
         V *r=v_list(v->n);
         for(int64_t i=0;i<v->n;i++) r->L[i]=v->L[i] ? v_copy(v->L[i]) : NULL;
+        walk_out(v);
         return r;
     }
     case T_DICT: {
+        if((v->keys->bits | v->vals->bits) & V_WALKED) return v_ref(v);
         V *k=v_copy(v->keys), *vl=v_copy(v->vals);
         V *r=v_dict(k,vl); v_free(k); v_free(vl); return r;
     }
     case T_DATETIME: return v_datetime(v->j);
     case T_SUBPROCESS: return v_ref(v);
     case T_TABLE: {
+        if ((v->keys->bits | v->vals->bits) & V_WALKED) return v_ref(v);
         V *kc = v_copy(v->keys);
         V *vl = v_copy(v->vals);
         return v_table_own(kc, vl);
@@ -1409,7 +1416,14 @@ static void table_cell_buf(V *col, int64_t r, char *buf, size_t cap) {
         v_free(rw);
     }
 }
+static void print_val_in(V *v, FILE *fp, int repr_mode, int depth);
 static void print_val_depth(V *v, FILE *fp, int repr_mode, int depth) {
+    if (!v || !walk_marks(v)) { print_val_in(v, fp, repr_mode, depth); return; }
+    if (!walk_in(v)) { fprintf(fp, v->t == T_DICT ? "{...}" : "[...]"); return; }
+    print_val_in(v, fp, repr_mode, depth);
+    walk_out(v);
+}
+static void print_val_in(V *v, FILE *fp, int repr_mode, int depth) {
     if (depth >= SHAKTI_PRINT_MAX_DEPTH) { fprintf(fp, "..."); return; }
     if(!v) { fprintf(fp, "None"); return; }
     switch(v->t) {

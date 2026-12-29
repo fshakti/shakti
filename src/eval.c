@@ -34,7 +34,7 @@ static int g_sql_zip;
 /* `not` of a per-row bool is only flipped while a where expression runs. */
 static int g_sql_where;
 static uintptr_t g_stack_floor;   /* eval_fn refuses a call whose frame is below this address; 0: none */
-static uintptr_t g_stack_limit;   /* eval raises an error once its frame is below this address; 0: none */
+uintptr_t g_stack_limit;          /* eval raises an error once its frame is below this address; 0: none */
 
 #ifdef SHAKTI_HAVE_IEFS
 /* Map a .iefs path. A compressed file cannot be mapped; load it instead. */
