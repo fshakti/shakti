@@ -2588,17 +2588,20 @@ V *table_sql_insert(V *table, V *cols, V *vals) {
         }
     }
     /* A column the insert did not name keeps its old length. Fill it so the
-     * table stays rectangular: 0, 0.0, False, or None, matching the column. */
+     * table stays rectangular: 0, 0.0, False, or None, matching the column,
+     * and a row of zeros (or False) for a matrix. */
     int64_t want = 0;
     for (int64_t c = 0; c < new_data->n; c++)
         if (new_data->L[c] && new_data->L[c]->n > want) want = new_data->L[c]->n;
     for (int64_t c = 0; c < new_data->n; c++) {
         V *col = new_data->L[c];
         while (col && col->n < want) {
-            V *fill = v_nil();
+            V *fill;
             if (col->t == T_IVEC || col->t == T_CVEC) fill = v_int(0);
             else if (col->t == T_FVEC) fill = v_float(0);
             else if (col->t == T_BVEC) fill = v_bool(0);
+            else if (is_mat_t(col->t)) fill = v_bvec(mat_cols(col));   /* zeroed; mat_put_row converts */
+            else fill = v_nil();
             V *next = append_cell(col, fill);
             v_free(fill);
             if (next && next->t == T_ERR) {
