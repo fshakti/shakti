@@ -422,7 +422,7 @@ V *v_ref(V *v);
 void v_free(V *v);
 /* A hold: a reference kept while user code runs (an insert's table while its values run, x while
  * e runs in x += e, a table's column while each walks it), which no choice made by a count (copy
- * or change in place, "shared list") counts: those use shakti_count. shakti_unhold ends the hold;
+ * or change in place) counts: those use shakti_count. shakti_unhold ends the hold;
  * the caller still has its reference to let go of. */
 static inline V *shakti_hold(V *v) { v->rc++; v->held++; return v; }
 static inline void shakti_unhold(V *v) { v->held--; }
