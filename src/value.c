@@ -649,23 +649,34 @@ V *v_datetime(int64_t ms_utc) {
     v->j = ms_utc;
     return v;
 }
+/* Days from 1970-01-01 to a date of the proleptic Gregorian calendar, or 0 for a date that is not
+ * in it (February 31). timegm would carry the excess into the next month, and macOS's gives -1
+ * before 1900. */
+static int civil_days(int y, int M, int d, int64_t *days) {
+    static const int before[] = {0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334, 365};
+    int leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    P(y < 1 || M < 1 || M > 12 || d < 1,0)
+    P(d > before[M] - before[M - 1] + (M == 2 && leap),0)
+    int64_t p = y - 1;
+    *days = p * 365 + p / 4 - p / 100 + p / 400 + before[M - 1] + (M > 2 && leap) + d - 1 - 719162;
+    return 1;
+}
+static int only_space(const char *s) {
+    while (isspace((unsigned char)*s)) s++;
+    return !*s;
+}
 int shakti_parse_datetime_ms(const char *s, int64_t *out_ms) {
+    static const char form[] = "0000.00.00T00:00:00.000";
     int y, M, d, H, m, S, ms;
     P(!s || !out_ms,0)
-    P(strlen(s) < 23,0)
-    P(s[4] != '.' || s[7] != '.' || s[10] != 'T' || s[13] != ':' || s[16] != ':' || s[19] != '.',0)
+    while (isspace((unsigned char)*s)) s++;
+    for (int i = 0; form[i]; i++) P(form[i] == '0' ? !isdigit((unsigned char)s[i]) : s[i] != form[i],0)
+    P(!only_space(s + 23),0)
     P(sscanf(s, "%4d.%2d.%2dT%2d:%2d:%2d.%3d", &y, &M, &d, &H, &m, &S, &ms) != 7,0)
-    struct tm tmv;
-    memset(&tmv, 0, sizeof tmv);
-    tmv.tm_year = y - 1900;
-    tmv.tm_mon = M - 1;
-    tmv.tm_mday = d;
-    tmv.tm_hour = H;
-    tmv.tm_min = m;
-    tmv.tm_sec = S;
-    time_t sec = SHAKTI_TIMEGM(&tmv);
-    P(sec == (time_t)-1,0)
-    *out_ms = (int64_t)sec * 1000LL + (int64_t)ms;
+    int64_t days;
+    P(!civil_days(y, M, d, &days),0)
+    P(H > 23 || m > 59 || S > 59,0)
+    *out_ms = (((days * 24 + H) * 60 + m) * 60 + S) * 1000 + ms;
     return 1;
 }
 void shakti_format_datetime_ms(int64_t ms, char *buf, size_t cap) {
@@ -681,20 +692,17 @@ void shakti_format_datetime_ms(int64_t ms, char *buf, size_t cap) {
         u->tm_hour, u->tm_min, u->tm_sec, msec);
 }
 int shakti_parse_date_ymd(const char *s, int64_t *out_ms) {
-    int y, M, d;
+    int y, M, d, nd = 0, end = 0;
+    int64_t days;
     P(!s || !out_ms,0)
-    P(sscanf(s, "%4d-%2d-%2d", &y, &M, &d) != 3,0)
-    struct tm tmv;
-    memset(&tmv, 0, sizeof tmv);
-    tmv.tm_year = y - 1900;
-    tmv.tm_mon = M - 1;
-    tmv.tm_mday = d;
-    tmv.tm_hour = 0;
-    tmv.tm_min = 0;
-    tmv.tm_sec = 0;
-    time_t sec = SHAKTI_TIMEGM(&tmv);
-    P(sec == (time_t)-1,0)
-    *out_ms = (int64_t)sec * 1000LL;
+    while (isspace((unsigned char)*s)) s++;
+    while (isdigit((unsigned char)s[nd])) nd++;
+    P(nd != 4 && nd != 2,0)
+    P(sscanf(s, "%4d-%2d-%2d%n", &y, &M, &d, &end) != 3 || !only_space(s + end),0)
+    for (int i = nd; i < end; i++) P(s[i] != '-' && !isdigit((unsigned char)s[i]),0)   /* %d takes " +1" */
+    if (nd == 2) y += 2000;   /* 24-01-02 is in 2024 */
+    P(!civil_days(y, M, d, &days),0)
+    *out_ms = days * 86400000LL;
     return 1;
 }
 void shakti_format_date_ms(int64_t utc_midnight_ms, char *buf, size_t cap) {

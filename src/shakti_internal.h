@@ -51,12 +51,6 @@
  * (eval.c), 0 (no check) when the stack is not known. */
 extern uintptr_t g_parse_stack_bottom;
 
-#ifdef _WIN32
-#define SHAKTI_TIMEGM(tm) _mkgmtime(tm)
-#else
-#define SHAKTI_TIMEGM(tm) timegm(tm)
-#endif
-
 extern char g_lib_path[4096];
 extern char g_script_dir[4096];
 void shakti_set_file_vars(Env *e, const char *path);

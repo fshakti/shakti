@@ -3021,7 +3021,7 @@ static V *bi_repr(V**a,in){P(n<1,v_str("None"))char*r=v_repr(a[0]);V*v=v_str(r);
 static V *bi_datetime(V **a, in) {
     P(n < 1 || a[0]->t != T_STR,v_err("datetime(str)"))
     int64_t ms;
-    P(!shakti_parse_datetime_ms(a[0]->s, &ms),v_err("datetime: invalid format"))
+    P(!shakti_parse_datetime_ms(a[0]->s, &ms),v_err("datetime: not a time as YYYY.MM.DDTHH:MM:SS.mmm"))
     return v_datetime(ms);
 }
 static V *bi_format_datetime(V **a, in) {
@@ -3033,7 +3033,7 @@ static V *bi_format_datetime(V **a, in) {
 static V *bi_date(V **a, in) {
     P(n < 1 || a[0]->t != T_STR,v_err("date(str)"))
     int64_t ms;
-    P(!shakti_parse_date_ymd(a[0]->s, &ms),v_err("date: use YYYY-MM-DD"))
+    P(!shakti_parse_date_ymd(a[0]->s, &ms),v_err("date: not a day as YYYY-MM-DD"))
     return v_date(ms);
 }
 static V *bi_format_date(V **a, in) {

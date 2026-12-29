@@ -234,6 +234,7 @@ inlining is recovered with LTO on the default link (see [README build](README.md
   A `0x`, `0o`, or `0b` prefix selects hex, octal, or binary. A leading zero does not. Surrounding
   whitespace is ignored; any other trailing character is an error (`int("12a")`)
 - `float(x)` converts an int, a char (its code), a bool (`True` is `1.0`), a float, or a string that is one number, surrounding whitespace aside. No argument is `0.0`. Anything else is an error. There is no `float64` or `int64` builtin: an int and a float are 64-bit, and a vector of them is `list[int]` or `list[float]`
+- `date(s)` reads `YYYY-MM-DD`, and a two-digit year as one of the 2000s (`date("24-01-02")` is `2024-01-02`). `datetime(s)` reads `YYYY.MM.DDTHH:MM:SS.mmm`. A day or a time that does not exist (`date("2024-02-31")`) is an error, and so is any other text after it (a time zone too); surrounding whitespace is ignored
 - `set(a, b, ...)` is a list of the arguments with duplicates dropped by `repr`, in the order they first appear. `set()` is `[]`
 - `isinstance(x, "list[int]")` and `instanceof` are the same function. A string is compared with `type(x)`. A class matches an instance of that class or a subclass. `hasattr(obj, name)` is whether a dict or a table has that key. `getattr(obj, name[, default])` reads it; a missing key is `None`, or `default` when one is passed. On another type, `hasattr` is `False` and `getattr` is `None`
 - `parse_check(src)` returns `dict(ok, error)` — syntax only, no eval
