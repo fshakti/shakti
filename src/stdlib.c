@@ -767,7 +767,16 @@ static int json_puts(char **b, size_t *n, size_t *cap, const char *s) {
     while (*s) if (json_putc(b, n, cap, *s++) < 0) return -1;
     return 0;
 }
+static int json_emit_in(V *v, char **b, size_t *n, size_t *cap, int depth);
+/* -1: out of memory, -2: a key that is not a str, -3: a value that holds itself */
 static int json_emit(V *v, char **b, size_t *n, size_t *cap, int depth) {
+    if (!v || !walk_marks(v)) return json_emit_in(v, b, n, cap, depth);
+    if (!walk_in(v)) return -3;
+    int rc = json_emit_in(v, b, n, cap, depth);
+    walk_out(v);
+    return rc;
+}
+static int json_emit_in(V *v, char **b, size_t *n, size_t *cap, int depth) {
     char tmp[64];
     if (!v || depth > 64) return json_puts(b, n, cap, "null");
     switch (v->t) {
@@ -804,8 +813,9 @@ static int json_emit(V *v, char **b, size_t *n, size_t *cap, int depth) {
                     v->t == T_FVEC ? v_float(v->F[i]) : v->t == T_BVEC ? v_bool(v->B[i] != 0) : v_char(v->B[i]);
             int own = v->t != T_LIST;
             if (i && json_putc(b, n, cap, ',') < 0) { if (own) v_free(el); return -1; }
-            if (json_emit(el, b, n, cap, depth + 1) < 0) { if (own) v_free(el); return -1; }
+            int rc = json_emit(el, b, n, cap, depth + 1);
             if (own) v_free(el);
+            if (rc < 0) return rc;
         }
         return json_putc(b, n, cap, ']');
     }
@@ -820,7 +830,8 @@ static int json_emit(V *v, char **b, size_t *n, size_t *cap, int depth) {
             first = 0;
             if (json_emit(k, b, n, cap, depth + 1) < 0) return -1;
             if (json_putc(b, n, cap, ':') < 0) return -1;
-            if (json_emit(val, b, n, cap, depth + 1) < 0) return -1;
+            int rc = json_emit(val, b, n, cap, depth + 1);
+            if (rc < 0) return rc;
         }
         return json_putc(b, n, cap, '}');
     }
@@ -841,8 +852,9 @@ static int json_emit(V *v, char **b, size_t *n, size_t *cap, int depth) {
                 if (json_emit(name, b, n, cap, depth + 1) < 0) return -1;
                 if (json_putc(b, n, cap, ':') < 0) return -1;
                 cell = col_get(v->vals->L[c], r);
-                if (json_emit(cell, b, n, cap, depth + 1) < 0) { v_free(cell); return -1; }
+                int rc = json_emit(cell, b, n, cap, depth + 1);
                 v_free(cell);
+                if (rc < 0) return rc;
             }
             if (json_putc(b, n, cap, '}') < 0) return -1;
         }
@@ -860,7 +872,8 @@ V *bi_json_dumps(V **a, in) {
         int rc = json_emit(a[0], &buf, &nch, &cap, 0);
         if (rc < 0) {
             free(buf);
-            return v_err(rc == -2 ? "json_dumps: key must be str" : "json_dumps: out of memory");
+            return v_err(rc == -2 ? "json_dumps: key must be str" :
+                         rc == -3 ? "json_dumps: cyclic value" : "json_dumps: out of memory");
         }
     }
     if (!buf) return v_str("");

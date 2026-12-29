@@ -234,9 +234,18 @@ static int jb_quoted(JsonBuf *b, const char *s) {
     return jb_cstr(b, "\"");
 }
 
-static int json_encode(JsonBuf *b, V *v);
+static int json_encode_in(JsonBuf *b, V *v);
 
+/* -1 also for a value that holds itself, or is nested too deep */
 static int json_encode(JsonBuf *b, V *v) {
+    if (!v || !walk_marks(v)) return json_encode_in(b, v);
+    if ((uintptr_t)__builtin_frame_address(0) < g_stack_limit || !walk_in(v)) return -1;
+    int rc = json_encode_in(b, v);
+    walk_out(v);
+    return rc;
+}
+
+static int json_encode_in(JsonBuf *b, V *v) {
     if (!v || v->t == T_NIL) return jb_cstr(b, "null");
     if (v->t == T_BOOL) return jb_cstr(b, v->j ? "true" : "false");
     if (v->t == T_INT) {
