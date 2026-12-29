@@ -371,7 +371,7 @@ Leading `@` decorates. `mmul(a, b)` multiplies matrices.
 | Method | Types |
 |--------|-------|
 | `append(x)` | `list`, `list[int]`, `list[float]`, `list[bool]`, `list[char]`. A table column is an error (`append: table column`) |
-| `pop()` | `list`, `list[int]`, `list[float]`, `list[bool]`, `list[char]`. A table column is an error (`pop: table column`) |
+| `pop()` | `list`, `list[int]`, `list[float]`, `list[bool]`, `list[char]`. A table column is an error (`pop: table column`), and so is `del t.c[0]` (`del: table column`) |
 | `keys()`, `values()` | `dict`, `table` |
 | `get(key)`, `get(key, default)` | `dict` — the value at `key`, or `None` when it is missing. `default` is returned instead, of any type. A third argument is an error (`dict.get(key[, default])`) |
 | `len()` | `list`, `str`, `ivec`, `fvec`, `bvec`, `list[char]`, `matrix[int]`, `matrix[float]`, `matrix[bool]`, `matrix[char]` |

@@ -2552,6 +2552,7 @@ V *table_sql_insert(V *table, V *cols, V *vals) {
                 return next;
             }
             if (next != col) {
+                v_mark_table_col(next);
                 v_free(table->vals->L[idx]);
                 table->vals->L[idx] = next;
             }

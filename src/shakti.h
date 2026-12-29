@@ -114,7 +114,7 @@ struct Env {
 enum {
     V_OWNER_MALLOC = 0,   /* free() buffers in v_free (default) */
     V_OWNER_MAP_ALIAS,    /* buffers alias an IefsMapRegion; munmap via map_reg */
-    V_OWNER_TABLE,        /* malloc-owned table column; append and pop refuse */
+    V_OWNER_TABLE,        /* malloc-owned table column; append, pop and del refuse */
     V_OWNER_MODULE        /* dict whose map_reg is the Env* its functions close over */
 };
 
@@ -134,7 +134,8 @@ struct V {
     int rc;
     int64_t n;
     int bits;         /* lane width: bool=1; char=8; int/float 64 */
-    unsigned owner_kind : 8; /* V_OWNER_* */
+    unsigned owner_kind : 7; /* V_OWNER_* */
+    unsigned mapped_col : 1; /* a table column whose buffers are mapped; V_OWNER_TABLE once copied */
     unsigned held : 24;      /* holds among rc (shakti_hold) */
     union {
         int64_t j;        /* bool/int/char scalar; date/time; T_INPUT mode; T_FN body idx; T_SUBPROCESS fd */
@@ -454,8 +455,9 @@ extern V *g_error_val;
 int fn_ast_store(Node *n);
 void fn_ast_release(int idx);
 V *col_get(V *col, int64_t row);
-/* A malloc-owned value installed as a table column. append and pop then refuse. */
+/* A value installed as a table column, malloc-owned or mapped. append, pop and del then refuse. */
 void v_mark_table_col(V *c);
+int v_is_table_col(const V *c);
 V *col_copy(V *col);
 V *table_copy_cols(V *t);
 V *table_row(V *t, int64_t row);

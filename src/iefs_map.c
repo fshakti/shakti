@@ -117,7 +117,8 @@ int iefs_v_materialize(V *v) {
             memset(dst, 0, nbytes);
     }
     IefsMapRegion *reg = (IefsMapRegion *)v->map_reg;
-    v->owner_kind = V_OWNER_MALLOC;
+    v->owner_kind = v->mapped_col ? V_OWNER_TABLE : V_OWNER_MALLOC;
+    v->mapped_col = 0;
     v->map_reg = NULL;
     v->J = NULL;
     v->F = NULL;
