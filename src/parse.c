@@ -305,6 +305,22 @@ static void expect(Lexer *l, int type) {
         else parse_fail("parse error: expected token %d, got %d", type, t.type);
     }
 }
+/* The name of a parameter: a name, or a word that can be read as one (the SQL words, `as`). */
+static Token param_token(Lexer *l) {
+    Token p = lex_next(l);
+    switch(p.type) {
+    case T_NAME_:
+    case T_SELECT_: case T_UPDATE_: case T_DELETE_: case T_VALUES_:
+    case T_BY_: case T_FROM_: case T_WHERE_: case T_CREATE_:
+    case T_INSERT_: case T_INTO_: case T_JOIN_: case T_ON_:
+    case T_UNION_: case T_OUTER_: case T_AS_:
+    case T_LEFT_: case T_ASOF_: case T_ORDER_: case T_LIMIT_: case T_ASC_: case T_DESC_:
+        break;
+    default:
+        if(!l->failed) parse_fail("parse error: expected the name of a parameter");
+    }
+    return p;
+}
 static Node *parse_atom_body(Lexer *l) {
     Token t = lex_next(l);
     Node *n;
@@ -394,7 +410,7 @@ static Node *parse_atom_body(Lexer *l) {
         Node *body = node_new(N_RETURN);
         if(lex_peek(l).type != T_COLON_) {
             for(;;) {
-                Token p = lex_next(l);
+                Token p = param_token(l);
                 Node *pn = node_new(N_NAME); pn->sval = strdup(p.sval);
                 node_add(params, pn);
                 node_add(defaults, node_new(N_PASS));
@@ -1338,7 +1354,7 @@ static Node *parse_def(Lexer *l) {
                 if(saw_dstar) parse_fail("parse error: * parameter may appear once");
                 saw_dstar = 1;
             }
-            Token p = lex_next(l);
+            Token p = param_token(l);
             Node *pn = node_new(N_NAME); pn->sval = param_name(star, p.sval);
             node_add(params, pn);
             if(lex_peek(l).type == T_COLON_) {
