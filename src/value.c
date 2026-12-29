@@ -415,7 +415,7 @@ void v_specialize(V *v) {
         else if (t == T_FVEC) v->F = buf;
         else v->B = buf;
         v->_ht_cap = v->n > 0 ? (uint32_t)v->n : 0;
-        v->owner_kind = V_OWNER_MALLOC;
+        if (v->owner_kind != V_OWNER_TABLE) v->owner_kind = V_OWNER_MALLOC;
         return;
     }
     if (v->n > 2147483647) return;
@@ -564,6 +564,11 @@ V *v_table(V *cols, V *data) {
 void v_mark_table_col(V *c) {
     if (c && c->owner_kind == V_OWNER_MALLOC)
         c->owner_kind = V_OWNER_TABLE;
+    else if (c && c->owner_kind == V_OWNER_MAP_ALIAS)
+        c->mapped_col = 1;
+}
+int v_is_table_col(const V *c) {
+    return c && (c->owner_kind == V_OWNER_TABLE || c->mapped_col);
 }
 /* Like v_table, but drops the caller's refs on cols/data (for fresh construction). */
 V *v_table_own(V *cols, V *data) {
@@ -856,7 +861,7 @@ int v_ensure_writable(V *v) {
 #ifdef SHAKTI_HAVE_IEFS
     if (iefs_v_materialize(v) != 0)
         return -1;
-    return (v->owner_kind == V_OWNER_MALLOC) ? 0 : -1;
+    return (v->owner_kind == V_OWNER_MALLOC || v->owner_kind == V_OWNER_TABLE) ? 0 : -1;
 #else
     return -1;
 #endif

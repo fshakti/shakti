@@ -2427,7 +2427,7 @@ static void numvec_grow(V *v, size_t el) {
     v->_ht_cap = next;
 }
 static V *bi_append(V**a,in){
-    if (n >= 1 && a[0] && a[0]->owner_kind == V_OWNER_TABLE)
+    if (n >= 1 && v_is_table_col(a[0]))
         return v_err("append: table column");
     if (n >= 2 && a[0] && a[0]->t == T_IVEC) {
         if (ivec_own(a[0]) != 0) return v_err("append: read-only vector");
@@ -2460,7 +2460,7 @@ static V *bi_append(V**a,in){
     P(n<2||!a[0]||a[0]->t!=T_LIST,v_err("append(list,val)"))
     v_list_append(a[0], a[1]); return v_nil();}
 static V *bi_pop(V**a,in){
-    if (n >= 1 && a[0] && a[0]->owner_kind == V_OWNER_TABLE)
+    if (n >= 1 && v_is_table_col(a[0]))
         return v_err("pop: table column");
     if (n >= 1 && a[0] && a[0]->t == T_IVEC) {
         if (a[0]->n <= 0) return v_err("pop");
