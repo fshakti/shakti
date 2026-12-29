@@ -677,6 +677,7 @@ static void own_shared_cols(V *r, V *from) {
     for (int64_t c = 0; c < r->vals->n && c < from->vals->n; c++) {
         if (r->vals->L[c] == from->vals->L[c]) {
             V *own = col_copy(r->vals->L[c]);
+            v_mark_table_col(own);
             v_free(r->vals->L[c]);
             r->vals->L[c] = own;
         }
@@ -1275,6 +1276,7 @@ static V *store_at(V *obj, V *idx, V *val, int *stored, int *in_range) {
             if (k && k->t == T_STR && !strcmp(k->s, idx->s)) {
                 v_free(obj->vals->L[i]);
                 obj->vals->L[i] = v_ref(val);
+                v_mark_table_col(val);
                 *stored = 1;
                 return NULL;
             }
@@ -1283,6 +1285,7 @@ static V *store_at(V *obj, V *idx, V *val, int *stored, int *in_range) {
         V *k = v_str(idx->s);
         v_list_append(obj->keys, k);
         v_list_append(obj->vals, val);
+        v_mark_table_col(val);
         v_free(k);
         *stored = 1;
         return NULL;
@@ -3340,6 +3343,7 @@ V *eval(Node *n, Env *e) {
             }
             if((idx->t == T_INT || idx->t == T_CHAR) &&
                (obj->t == T_LIST || obj->t == T_IVEC || obj->t == T_FVEC || obj->t == T_BVEC || obj->t == T_CVEC)) {
+                if(v_is_table_col(obj)) { v_free(obj); v_free(idx); return v_err("del: table column"); }
                 j = idx->j;
                 if(j < 0) j += obj->n;
                 if(j < 0 || j >= obj->n) { v_free(obj); v_free(idx); return v_err("index out of range"); }
