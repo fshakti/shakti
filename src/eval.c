@@ -3033,7 +3033,8 @@ V *eval(Node *n, Env *e) {
         if (!iter) return v_err("for: no iterable");
         if (iter->t == T_ERR) return iter;
         V *r = v_nil();
-        if(iter->t == T_IVEC) {
+        if(is_vec_t(iter->t) || iter->t == T_LIST || is_mat_t(iter->t)) {
+            /* The body can change iter, its type too: a pop can leave a list[int]. */
             for(int64_t i=0;i<iter->n;i++) {
                 if (r && r->t == T_ERR) {
                     g_error = 1;
@@ -3042,99 +3043,7 @@ V *eval(Node *n, Env *e) {
                     v_free(iter);
                     return v_nil();
                 }
-                V *item = iter->t == T_IVEC ? v_int(iter->J[i]) : iter->L[i] ? v_ref(iter->L[i]) : v_nil();
-                for_set_vars(vars, item, e);
-                v_free(item);
-                v_free(r);
-                r = eval(n->ch[2], e);
-                if(g_returning||g_error) { v_free(iter); return r; }
-                if(g_breaking) { g_breaking=0; break; }
-                if(g_continuing) { g_continuing=0; }
-            }
-        } else if(iter->t == T_FVEC) {
-            for(int64_t i=0;i<iter->n;i++) {
-                V *item = v_float(iter->F[i]);
-                if (r && r->t == T_ERR) {
-                    g_error = 1;
-                    if (g_error_val) v_free(g_error_val);
-                    g_error_val = r;
-                    v_free(item);
-                    v_free(iter);
-                    return v_nil();
-                }
-                for_set_vars(vars, item, e);
-                v_free(item);
-                v_free(r);
-                r = eval(n->ch[2], e);
-                if(g_returning||g_error) { v_free(iter); return r; }
-                if(g_breaking) { g_breaking=0; break; }
-                if(g_continuing) { g_continuing=0; }
-            }
-        } else if(iter->t == T_CVEC) {
-            for(int64_t i=0;i<iter->n;i++) {
-                V *item = v_char(iter->B[i]);
-                if (r && r->t == T_ERR) {
-                    g_error = 1;
-                    if (g_error_val) v_free(g_error_val);
-                    g_error_val = r;
-                    v_free(item);
-                    v_free(iter);
-                    return v_nil();
-                }
-                for_set_vars(vars, item, e);
-                v_free(item);
-                v_free(r);
-                r = eval(n->ch[2], e);
-                if(g_returning||g_error) { v_free(iter); return r; }
-                if(g_breaking) { g_breaking=0; break; }
-                if(g_continuing) { g_continuing=0; }
-            }
-        } else if(iter->t == T_BVEC) {
-            for(int64_t i=0;i<iter->n;i++) {
-                V *item = v_bool(iter->B[i] != 0);
-                if (r && r->t == T_ERR) {
-                    g_error = 1;
-                    if (g_error_val) v_free(g_error_val);
-                    g_error_val = r;
-                    v_free(item);
-                    v_free(iter);
-                    return v_nil();
-                }
-                for_set_vars(vars, item, e);
-                v_free(item);
-                v_free(r);
-                r = eval(n->ch[2], e);
-                if(g_returning||g_error) { v_free(iter); return r; }
-                if(g_breaking) { g_breaking=0; break; }
-                if(g_continuing) { g_continuing=0; }
-            }
-        } else if(iter->t == T_LIST) {
-            for(int64_t i=0;i<iter->n;i++) {
-                if (r && r->t == T_ERR) {
-                    g_error = 1;
-                    if (g_error_val) v_free(g_error_val);
-                    g_error_val = r;
-                    v_free(iter);
-                    return v_nil();
-                }
-                for_set_vars(vars, iter->L[i], e);
-                v_free(r);
-                r = eval(n->ch[2], e);
-                if(g_returning||g_error) { v_free(iter); return r; }
-                if(g_breaking) { g_breaking=0; break; }
-                if(g_continuing) { g_continuing=0; }
-            }
-        } else if(is_mat_t(iter->t)) {
-            for(int64_t i=0;i<iter->n;i++) {
-                V *item = v_mat_row(iter, i);
-                if (r && r->t == T_ERR) {
-                    g_error = 1;
-                    if (g_error_val) v_free(g_error_val);
-                    g_error_val = r;
-                    v_free(item);
-                    v_free(iter);
-                    return v_nil();
-                }
+                V *item = is_mat_t(iter->t) ? v_mat_row(iter, i) : seq_item(iter, i);
                 for_set_vars(vars, item, e);
                 v_free(item);
                 v_free(r);

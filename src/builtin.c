@@ -1081,6 +1081,7 @@ static int cmp_list_v(const void*a,const void*b){
     return (x->t>y->t)-(x->t<y->t);
 }
 static int cmp_vptr(const void *a, const void *b);
+static V *list_ref_elems(V *src);
 static V *sort_by_key(V *v, V *fn, Env *e, const char *who, int allow_cvec);
 static V *bi_sort(V**a,in,V**kwn,V**kwv,int nkw,Env*e){
     P(n<1,v_list(0))
@@ -1993,6 +1994,7 @@ static V *sort_by_key(V *v, V *fn, Env *e, const char *who, int allow_cvec) {
     }
     ord = try_calloc((size_t)n, sizeof *ord);
     if (!ord) return v_errf("%s: out of memory", who);
+    v = v->t == T_LIST ? list_ref_elems(v) : v_copy(v);   /* fn can change the list being sorted */
     for (i = 0, got = 0; i < n; i++) {
         item = item_at(v, i);
         ord[i].key = call_sort_key(fn, item, e);
@@ -2004,6 +2006,7 @@ static V *sort_by_key(V *v, V *fn, Env *e, const char *who, int allow_cvec) {
             ord[i].key = NULL;
             for (i = 0; i < got; i++) v_free(ord[i].key);
             free(ord);
+            v_free(v);
             return err;
         }
     }
@@ -2013,12 +2016,14 @@ static V *sort_by_key(V *v, V *fn, Env *e, const char *who, int allow_cvec) {
         if (!idx) {
             for (i = 0; i < n; i++) v_free(ord[i].key);
             free(ord);
+            v_free(v);
             return v_errf("%s: out of memory", who);
         }
         for (i = 0; i < n; i++) idx[i] = ord[i].i;
         r = permute_by_idx(v, idx, who);
         free(idx);
     }
+    v_free(v);
     for (i = 0; i < n; i++) v_free(ord[i].key);
     free(ord);
     return r;
