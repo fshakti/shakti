@@ -307,6 +307,7 @@ V *try_promote_matrix(V **elems, int nch) {
     int all_int = 1, all_u8 = 1, all_num = 1, all_bool = 1, typed = 0;
     for (int i = 0; i < nch; i++) {
         V *row = elems[i];
+        if (!row) return NULL;
         int64_t row_len = 0;
         if (row->t == T_IVEC) {
             row_len = row->n; all_u8 = 0; all_bool = 0; typed = 1;
@@ -330,6 +331,7 @@ V *try_promote_matrix(V **elems, int nch) {
         } else return NULL;
         if (cols < 0) cols = row_len;
         else if (cols != row_len) return NULL;
+        if (!all_num && !all_bool) return NULL;   /* all_int and all_u8 are 0 too */
     }
     /* An empty list is not a row of chars. With no typed row, [[]] stays a list. */
     if (!typed) return NULL;
@@ -391,6 +393,7 @@ void v_specialize(V *v) {
         if (e->t != T_CHAR) all_u8 = 0;
         if (e->t != T_INT && e->t != T_FLOAT && e->t != T_CHAR) all_num = 0;
         if (e->t != T_BOOL) all_bool = 0;
+        if (!all_num && !all_bool) break;   /* no kind for all: pop comes here for every item */
     }
     if (all_u8 || all_int || all_num || all_bool) {
         void *buf;
