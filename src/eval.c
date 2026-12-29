@@ -233,7 +233,7 @@ static V *eval_slice(V *obj, V *start_v, V *stop_v, V *step_v) {
 static void for_set_vars(Node *vars, V *item, Env *e) {
     if(vars->type == N_LIST) {
         /* for a, b in xs unpacks each item that is a list or a vector (a matrix's row) into the
-           names in order; a, b : v does the same, but binds nothing for a list[bool] */
+           names in order, as a, b : v does (which also refuses a different number of items) */
         if(item->t == T_LIST) {
             for(int j=0; j<vars->nch && j<item->n; j++)
                 env_set(e, vars->ch[j]->sval, item->L[j]);
@@ -2197,6 +2197,7 @@ V *eval(Node *n, Env *e) {
                     if(val->t==T_LIST) elem=val->L[i];
                     else if(val->t==T_IVEC) elem=v_int(val->J[i]);
                     else if(val->t==T_CVEC) elem=v_char(val->B[i]);
+                    else if(val->t==T_BVEC) elem=v_bool(val->B[i]!=0);
                     else elem=v_float(val->F[i]);
                     env_set(e, target->ch[i]->sval, elem);
                     if(val->t!=T_LIST) v_free(elem);
