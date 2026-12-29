@@ -428,9 +428,14 @@ void v_specialize(V *v) {
         v->t = m->t;
         v->n = m->n;
         v->_ht_cap = m->_ht_cap;
+        /* J, F and B are separate fields; the one m uses depends on its kind */
         v->J = m->J;
+        v->F = m->F;
+        v->B = m->B;
         v->owner_kind = V_OWNER_MALLOC;
         m->J = NULL;
+        m->F = NULL;
+        m->B = NULL;
         m->t = T_NIL;
         m->n = 0;
         v_free(m);
