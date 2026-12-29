@@ -211,7 +211,7 @@ V *mat_binop(V *a, V *b, int op) {
                 case OP_SUB: r->F[i] = x - y; break;
                 case OP_MUL: r->F[i] = x * y; break;
                 case OP_DIV: r->F[i] = y != 0 ? x / y : 0; break;
-                case OP_FLOORDIV: r->F[i] = y != 0 ? floor(x / y) : 0; break;
+                case OP_FLOORDIV: r->F[i] = y != 0 ? floor_div(x, y) : 0; break;
                 case OP_MOD: r->F[i] = y != 0 ? floor_mod(x, y) : 0; break;
                 case OP_POW: r->F[i] = pow(x, y); break;
                 default: break;
@@ -238,7 +238,7 @@ V *mat_binop(V *a, V *b, int op) {
                         zero |= is_div_op(op) && yv == 0;
                         if (op == OP_SUB) out->F[i] = x - yv;
                         else if (op == OP_DIV) out->F[i] = yv != 0 ? x / yv : 0;
-                        else if (op == OP_FLOORDIV) out->F[i] = yv != 0 ? floor(x / yv) : 0;
+                        else if (op == OP_FLOORDIV) out->F[i] = yv != 0 ? floor_div(x, yv) : 0;
                         else if (op == OP_MOD) out->F[i] = yv != 0 ? floor_mod(x, yv) : 0;
                         else out->F[i] = pow(x, yv);
                     }
@@ -308,7 +308,7 @@ V *mat_binop(V *a, V *b, int op) {
                 case OP_SUB: r->F[i] = x - y; break;
                 case OP_MUL: r->F[i] = x * y; break;
                 case OP_DIV: zero |= y == 0; r->F[i] = y != 0 ? x / y : 0; break;
-                case OP_FLOORDIV: zero |= y == 0; r->F[i] = y != 0 ? floor(x / y) : 0; break;
+                case OP_FLOORDIV: zero |= y == 0; r->F[i] = y != 0 ? floor_div(x, y) : 0; break;
                 case OP_MOD: zero |= y == 0; r->F[i] = y != 0 ? floor_mod(x, y) : 0; break;
                 case OP_POW: r->F[i] = pow(x, y); break;
                 default: break;
@@ -535,7 +535,7 @@ V *vec_binop(V *a, V *b, int op) {
         case OP_ADD: return v_float(x+y); case OP_SUB: return v_float(x-y);
         case OP_MUL: return v_float(x*y);
         case OP_DIV: return y!=0?v_float(x/y):v_err("division by zero");
-        case OP_FLOORDIV: return y!=0?v_float(floor(x/y)):v_err("division by zero");
+        case OP_FLOORDIV: return y!=0?v_float(floor_div(x, y)):v_err("division by zero");
         case OP_MOD: return y!=0?v_float(floor_mod(x,y)):v_err("modulo by zero");
         case OP_POW: return v_float(pow(x,y));
         default: break;
@@ -613,7 +613,7 @@ V *vec_binop(V *a, V *b, int op) {
             y=BT==T_IVEC?(double)b->J[i]:b->F[i]; \
             switch(op){case OP_ADD:r->F[i]=x+y;break;case OP_SUB:r->F[i]=x-y;break; \
             case OP_MUL:r->F[i]=x*y;break;case OP_DIV:zero|=y==0;r->F[i]=y!=0?x/y:0;break; \
-            case OP_FLOORDIV:zero|=y==0;r->F[i]=y!=0?floor(x/y):0;break;case OP_MOD:zero|=y==0;r->F[i]=y!=0?floor_mod(x,y):0;break; \
+            case OP_FLOORDIV:zero|=y==0;r->F[i]=y!=0?floor_div(x, y):0;break;case OP_MOD:zero|=y==0;r->F[i]=y!=0?floor_mod(x,y):0;break; \
             case OP_POW:r->F[i]=pow(x,y);break;default:break;}} return div_result(r,zero,op); }
     if((a->t==T_IVEC||a->t==T_FVEC) && (b->t==T_IVEC||b->t==T_FVEC)) {
         VEC_BIN(a->t, b->t, a->J, b->J)
@@ -629,7 +629,7 @@ V *vec_binop(V *a, V *b, int op) {
         for(int64_t i=0;i<n;i++){double y=b->t==T_IVEC?(double)b->J[i]:b->F[i];
             switch(op){case OP_ADD:r->F[i]=x+y;break;case OP_SUB:r->F[i]=x-y;break;
             case OP_MUL:r->F[i]=x*y;break;case OP_DIV:zero|=y==0;r->F[i]=y!=0?x/y:0;break;
-            case OP_FLOORDIV:zero|=y==0;r->F[i]=y!=0?floor(x/y):0;break;case OP_MOD:zero|=y==0;r->F[i]=y!=0?floor_mod(x,y):0;break;
+            case OP_FLOORDIV:zero|=y==0;r->F[i]=y!=0?floor_div(x, y):0;break;case OP_MOD:zero|=y==0;r->F[i]=y!=0?floor_mod(x,y):0;break;
             case OP_POW:r->F[i]=pow(x,y);break;default:break;}} return div_result(r,zero,op);
     }
     if((a->t==T_IVEC||a->t==T_FVEC) && (b->t==T_INT||b->t==T_FLOAT)) {
@@ -644,7 +644,7 @@ V *vec_binop(V *a, V *b, int op) {
         for(int64_t i=0;i<n;i++){double x=a->t==T_IVEC?(double)a->J[i]:a->F[i];
             switch(op){case OP_ADD:r->F[i]=x+y;break;case OP_SUB:r->F[i]=x-y;break;
             case OP_MUL:r->F[i]=x*y;break;case OP_DIV:r->F[i]=y!=0?x/y:0;break;
-            case OP_FLOORDIV:r->F[i]=y!=0?floor(x/y):0;break;case OP_MOD:r->F[i]=y!=0?floor_mod(x,y):0;break;
+            case OP_FLOORDIV:r->F[i]=y!=0?floor_div(x, y):0;break;case OP_MOD:r->F[i]=y!=0?floor_mod(x,y):0;break;
             case OP_POW:r->F[i]=pow(x,y);break;default:break;}} return r;
     }
     if(a->t==T_LIST && b->t==T_LIST && op==OP_ADD) {

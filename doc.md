@@ -209,7 +209,7 @@ inlining is recovered with LTO on the default link (see [README build](README.md
 - A missing dict key reads as `None`. `len` of a string is its length in bytes
 - SQL words (`select`, `from`, `where`, `update`, `delete`, and the rest of that list) are reserved
 - An integer literal that does not fit in a signed 64-bit int is a parse error. `abs` of the minimum int is that positive float
-- `//` and `%` are floor division: `x = (x // y) * y + (x % y)`, for ints and for finite floats. `x % inf` is `x` when `x` is finite and at least 0, and `inf` when `x` is finite and negative
+- `//` and `%` are floor division: `x = (x // y) * y + (x % y)`, for ints and, up to rounding, for finite floats whose quotient is finite. A float `x % y` is the exact remainder, rounded once (`1e17 % 3` is `1.0`), and `x // y` the floor of the exact quotient (`5.0 // 0.1` is `49.0`), or the rounded quotient from 2^53 up. `x % inf` is `x` when `x` is finite and at least 0, and `inf` when `x` is finite and negative
 - A float `sum` adds in one order on a given build, so one vector sums to the same bits every run. Accelerate, NEON and a plain loop can still disagree with each other, and a sum is not promised bit-identical across platforms or thread counts
 - A bool is not a number: `True + 1` is an error
 - A list is indexed by one int, or by a `list[bool]` of the same length, which keeps the items where it is true (the same rule as a vector). Indexing a list by a list of indices is an error; `take(xs, indices)` gathers those items. A mask of another length is an error (`vector mask length mismatch`)
