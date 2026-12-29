@@ -189,6 +189,7 @@ inlining is recovered with LTO on the default link (see [README build](README.md
 ## Core syntax
 
 - **Bind** with `:` — `x: 1`, `a, b: (1, 2)`, `def f(n:2):`, `table(a:[1])`
+- The last parameter of a lambda can have a default: `lambda x, y:3: x + y`. A lambda with parameters right before another colon (as the key of a dict, or the condition of an `if`) needs parentheses
 - `for a, b in xs:` takes each item of `xs` apart, whether a list, a vector or
   a matrix's row (`for a, b in [[1, 2], [3, 4]]:`)
 - **Compare** with `=` — `if x = 1:`, `while i < len(s):`
