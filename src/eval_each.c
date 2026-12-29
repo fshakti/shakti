@@ -27,6 +27,7 @@ static V *each_get_seq(V *v, int64_t i) {
         char buf[2] = {v->s[i], 0};
         return v_str(buf);
     }
+    if (is_mat_t(v->t)) return v_mat_row(v, i); /* a list whose items became rows of one length */
     return v_err("each: bad sequence");
 }
 static int64_t each_seq_len(V *v) {
