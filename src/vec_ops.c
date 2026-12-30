@@ -874,6 +874,11 @@ static V *str_cmp_scalar(V *s, V *num, int op) {
     }
     return r;
 }
+/* An item of a list with a str. A list that this comparison is already in holds itself: not equal. */
+static V *item_cmp_str(V *item, V *s, int op, int item_first) {
+    if (item && item->t == T_LIST && (item->bits & V_WALKED)) return v_bool(0);
+    return item_first ? vec_cmp(item, s, op) : vec_cmp(s, item, op);
+}
 V *vec_cmp(V *a, V *b, int op) {
     if (!a || !b) {
         if (op == OP_EQ) return v_bool(a == b);
@@ -989,29 +994,33 @@ V *vec_cmp(V *a, V *b, int op) {
     if(a->t==T_LIST && b->t==T_STR) {
         int64_t n = a->n;
         V *r = v_bvec(n);
+        walk_in(a);
         for(int64_t i = 0; i < n; i++) {
             int inner = (op == OP_EQ || op == OP_NE) ? OP_EQ : op;
-            V *c = vec_cmp(a->L[i], b, inner);
+            V *c = item_cmp_str(a->L[i], b, inner, 1);
             if (c->t == T_ERR) {
                 v_free(c);
                 r->B[i] = (op == OP_NE) ? 1 : 0;
-                if (op != OP_EQ && op != OP_NE) { v_free(r); return v_errf("cannot compare types %s and %s", type_name(a->L[i]->t), type_name(b->t)); }
+                if (op != OP_EQ && op != OP_NE) { walk_out(a); v_free(r); return v_errf("cannot compare types %s and %s", type_name(a->L[i]->t), type_name(b->t)); }
             } else {
                 r->B[i] = (unsigned char)cmp_elem_yes(c, op);
                 v_free(c);
             }
         }
+        walk_out(a);
         return r;
     }
     if(a->t==T_STR && b->t==T_LIST) {
         int64_t n = b->n;
         V *r = v_bvec(n);
+        walk_in(b);
         for(int64_t i = 0; i < n; i++) {
             int inner = (op == OP_EQ || op == OP_NE) ? OP_EQ : op;
-            V *c = vec_cmp(a, b->L[i], inner);
+            V *c = item_cmp_str(b->L[i], a, inner, 0);
             r->B[i] = c->t == T_ERR ? 0 : (unsigned char)cmp_elem_yes(c, op);
             v_free(c);
         }
+        walk_out(b);
         return r;
     }
     /* A list column (a left join puts None in an int column, which makes it a

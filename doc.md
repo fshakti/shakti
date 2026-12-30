@@ -590,7 +590,7 @@ and `reverse(d)` is the dict with its entries in reverse order.
 - `getcwd()`, `mkdir(path)`, `getenv(name)` — `getenv` returns `None` if unset. In safe mode only `SHAKTI_*` names are readable, and a name containing `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD` or `_KEY` is blocked
 - `path_join`, `path_exists`, `path_isdir`, `path_isfile`, `path_basename`,
   `path_dirname`, `path_splitext`
-- `json_loads(s)`, `json_dumps(x)` — JSON subset (no comments or trailing commas)
+- `json_loads(s)`, `json_dumps(x)` — JSON subset (no comments or trailing commas). Below 64 levels it writes `null`, and a list, dict or table that holds itself within them is `json_dumps: cyclic value`. `print` and `str` write `[...]` or `{...}` where it is met again
 - `re_match`, `re_findall`, `re_sub`, `re_split` — POSIX regex on Unix/macOS
 - `argv` — script path plus remaining CLI args (set when running a script file)
 - `parse_check(src)` — syntax-only check; returns `dict(ok, error)`

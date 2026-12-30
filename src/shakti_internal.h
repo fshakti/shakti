@@ -47,6 +47,9 @@
 #define SHAKTI_PARSE_STACK_RESERVE ((size_t)16 << 10)
 #endif
 #endif
+/* Below this address eval raises "recursion limit exceeded" (eval.c), and the RPC server's writer
+ * gives up; 0 (no check) when the stack is not known. */
+extern uintptr_t g_stack_limit;
 /* The lowest usable address of the C stack, for the parser's check; set by shakti_stack_start
  * (eval.c), 0 (no check) when the stack is not known. */
 extern uintptr_t g_parse_stack_bottom;
@@ -88,6 +91,16 @@ V *v_alloc(int t);
 V *try_promote_matrix(V **elems, int nch);
 void v_specialize(V *v);
 void print_val(V *v, FILE *fp, int repr_mode);
+/* A list, dict or table can hold itself: `x[0] : x`. Code that goes through one and all it holds marks
+ * it meanwhile (in bits, which these kinds don't use), and stops when it meets a marked one. */
+#define V_WALKED (1 << 30)
+static inline int walk_marks(const V *v) { return v->t == T_LIST || v->t == T_DICT || v->t == T_TABLE; }
+static inline int walk_in(V *v) {   /* 0: v is inside itself */
+    if (v->bits & V_WALKED) return 0;
+    v->bits |= V_WALKED;
+    return 1;
+}
+static inline void walk_out(V *v) { v->bits &= ~V_WALKED; }
 void v_serialize(V *v, FILE *fp);
 V *v_deserialize(FILE *fp);
 
