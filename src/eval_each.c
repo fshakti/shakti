@@ -191,9 +191,34 @@ static V *each_col_get(V *col, int64_t i) {
     if (col->t == T_LIST) return v_ref(col->L[i]);
     return v_err("each: unsupported table column type");
 }
-static int each_dict_moved(V *d, int64_t n, V *vals, V **slots) {
-    return !d || d->t != T_DICT || d->n != n || d->vals != vals || !vals ||
-           vals->n != n || vals->L != slots;
+/* What fn has done to d, a dict each goes through, if value i can't be taken any more: NULL or an error.
+ * keys are the keys that d had at first, n of them; i = n is the end, where only the size counts. */
+static V *each_dict_changed(V *d, V *keys, int64_t n, int64_t i) {
+    if (d->n != n) return v_err("each: dict changed size during iteration");
+    if (d->keys == keys || i == n || d->keys->L[i] == keys->L[i] || each_dict_key_eq(d->keys->L[i], keys->L[i]))
+        return NULL;
+    return v_err("each: dict keys changed during iteration");
+}
+/* The dict of fn(args) for each value of d, which goes in args[at]. fn may change d. */
+static V *each_dict(V *fn, V *d, V **args, int nargs, int at, Env *e) {
+    int64_t n = d->n;
+    V *keys = v_ref(d->keys); /* a change of d's keys is made in a copy of them */
+    V *vals = v_list(n), *r = NULL;
+    for (int64_t i = 0; !(r = each_dict_changed(d, keys, n, i)) && i < n; i++) {
+        V *item = v_ref(d->vals->L[i]);
+        args[at] = item;
+        V *rv = each_invoke(fn, args, nargs, e);
+        v_free(item);
+        if (!rv || rv->t == T_ERR || g_error) {
+            r = rv ? rv : v_nil();
+            break;
+        }
+        vals->L[i] = rv;
+    }
+    if (!r) r = v_dict(keys, vals);
+    v_free(vals);
+    v_free(keys);
+    return r;
 }
 static V *each_unary(V *fn, V *xs, Env *e) {
     if (xs->t == T_INPUT)
@@ -240,31 +265,8 @@ static V *each_unary(V *fn, V *xs, Env *e) {
         free(items);
         return out;
     }
-    if (xs->t == T_DICT) {
-        int64_t n = xs->n;
-        V *held = xs->vals;
-        V **slots = held ? held->L : NULL;
-        V *vals = v_list(n);
-        for (int64_t i = 0; i < n; i++) {
-            if (each_dict_moved(xs, n, held, slots)) {
-                for (int64_t j = 0; j < i; j++) v_free(vals->L[j]);
-                free(vals->L); free(vals);
-                return v_err("each: dict changed size during iteration");
-            }
-            V *item = v_ref(slots[i]);
-            V *rv = each_invoke(fn, (V*[]){item}, 1, e);
-            v_free(item);
-            if (!rv || rv->t == T_ERR || g_error) {
-                for (int64_t j = 0; j < i; j++) v_free(vals->L[j]);
-                free(vals->L); free(vals);
-                return rv ? rv : v_nil();
-            }
-            vals->L[i] = rv;
-        }
-        V *r = v_dict(xs->keys, vals);
-        v_free(vals);
-        return r;
-    }
+    if (xs->t == T_DICT)
+        return each_dict(fn, xs, (V*[]){NULL}, 1, 0, e);
     if (xs->t == T_TABLE) {
         int64_t nc = xs->keys->n, nr = xs->n;
         V *new_data = v_list(nc);
@@ -360,22 +362,8 @@ static V *each_dyadic(V *fn, V *xs, V *ys, Env *e) {
             free(items);
             return out;
         }
-        if (xs->t == T_DICT) {
-            int64_t n = xs->n;
-            V *vals = v_list(n);
-            for (int64_t i = 0; i < n; i++) {
-                V *rv = each_invoke(fn, (V*[]){xs->vals->L[i], ys}, 2, e);
-                if (!rv || rv->t == T_ERR || g_error) {
-                    for (int64_t j = 0; j < i; j++) v_free(vals->L[j]);
-                    free(vals->L); free(vals);
-                    return rv ? rv : v_nil();
-                }
-                vals->L[i] = rv;
-            }
-            V *r = v_dict(xs->keys, vals);
-            v_free(vals);
-            return r;
-        }
+        if (xs->t == T_DICT)
+            return each_dict(fn, xs, (V*[]){NULL, ys}, 2, 0, e);
         if (xs->t == T_TABLE) {
             int64_t nc = xs->keys->n, nr = xs->n;
             V *new_data = v_list(nc);
@@ -448,22 +436,8 @@ static V *each_dyadic(V *fn, V *xs, V *ys, Env *e) {
             free(items);
             return out;
         }
-        if (ys->t == T_DICT) {
-            int64_t n = ys->n;
-            V *vals = v_list(n);
-            for (int64_t i = 0; i < n; i++) {
-                V *rv = each_invoke(fn, (V*[]){xs, ys->vals->L[i]}, 2, e);
-                if (!rv || rv->t == T_ERR || g_error) {
-                    for (int64_t j = 0; j < i; j++) v_free(vals->L[j]);
-                    free(vals->L); free(vals);
-                    return rv ? rv : v_nil();
-                }
-                vals->L[i] = rv;
-            }
-            V *r = v_dict(ys->keys, vals);
-            v_free(vals);
-            return r;
-        }
+        if (ys->t == T_DICT)
+            return each_dict(fn, ys, (V*[]){xs, NULL}, 2, 1, e);
         if (ys->t == T_TABLE) {
             int64_t nc = ys->keys->n, nr = ys->n;
             V *new_data = v_list(nc);
@@ -543,34 +517,25 @@ static V *each_dyadic(V *fn, V *xs, V *ys, Env *e) {
     if (xs->t == T_DICT && ys->t == T_DICT) {
         if (xs->n != ys->n) return v_err("each: dictionary key set mismatch");
         int64_t n = xs->n;
-        V *hx = xs->vals, *hy = ys->vals;
-        V **sx = hx ? hx->L : NULL, **sy = hy ? hy->L : NULL;
-        V *vals = v_list(n);
-        for (int64_t i = 0; i < n; i++) {
-            if (each_dict_moved(xs, n, hx, sx) || each_dict_moved(ys, n, hy, sy)) {
-                for (int64_t k = 0; k < i; k++) v_free(vals->L[k]);
-                free(vals->L); free(vals);
-                return v_err("each: dict changed size during iteration");
-            }
-            int j = each_dict_find_key(ys, xs->keys->L[i]);
-            if (j < 0) {
-                for (int64_t k = 0; k < i; k++) v_free(vals->L[k]);
-                free(vals->L); free(vals);
-                return v_err("each: dictionary key set mismatch");
-            }
-            V *a = v_ref(sx[i]);
-            V *b = v_ref(sy[j]);
+        V *keys = v_ref(xs->keys);
+        V *vals = v_list(n), *r = NULL;
+        for (int64_t i = 0; !(r = each_dict_changed(xs, keys, n, i)) && i < n; i++) {
+            if (ys->n != n) { r = v_err("each: dict changed size during iteration"); break; }
+            int j = each_dict_find_key(ys, keys->L[i]);
+            if (j < 0) { r = v_err("each: dictionary key set mismatch"); break; }
+            V *a = v_ref(xs->vals->L[i]);
+            V *b = v_ref(ys->vals->L[j]);
             V *rv = each_invoke(fn, (V*[]){a, b}, 2, e);
             v_free(a); v_free(b);
             if (!rv || rv->t == T_ERR || g_error) {
-                for (int64_t k = 0; k < i; k++) v_free(vals->L[k]);
-                free(vals->L); free(vals);
-                return rv ? rv : v_nil();
+                r = rv ? rv : v_nil();
+                break;
             }
             vals->L[i] = rv;
         }
-        V *r = v_dict(xs->keys, vals);
+        if (!r) r = v_dict(keys, vals);
         v_free(vals);
+        v_free(keys);
         return r;
     }
     if (xs->t == T_TABLE && ys->t == T_TABLE) {
