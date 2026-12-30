@@ -392,6 +392,16 @@ print("aaa".replace("a", "b", 2))    # bba
 print("abc".startswith("ab"))        # True
 ```
 
+`append` and `pop` change the list itself, as `x[i] : v` does, so every name and value that holds
+it sees the change. `list(x)` and `x[:]` are lists of their own (`x[:]` with the same lists inside).
+
+```ie
+x : [1, "a"]
+y : x
+y.append(3)
+print(x)                             # [1, "a", 3]
+```
+
 ## Lists
 
 `len(x)` counts items in a list, vector, or string, and rows in a matrix.
@@ -547,7 +557,7 @@ Example: `matrix.ie`.
 
 A matrix column stores one matrix per table row (table height = matrix row count). SQL `where` filters copy matrix rows like other column types.
 
-`t.c : v` replaces or adds column `c`. `v` must be a vector, list or matrix with the table's height; a scalar, a string or a column of another height is an error value.
+`t.c : v` replaces or adds column `c`. `v` must be a vector, list or matrix with the table's height; a scalar, a string or a column of another height is an error value. A `list` that a name or another value also holds is copied, as `table(...)` copies its columns; a vector or matrix is not, and stays shared with the column.
 
 CSV/TSV/XML load and CSV/TSV save do **not** round-trip matrix columns as typed matrices; use in-memory tables or nested lists. See [Tables from files](#tables-from-files) for string-column and short-row behavior.
 
