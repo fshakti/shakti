@@ -37,8 +37,15 @@ static inline int isl_vec_omp_threads(int64_t ne) {
     if (want > ISL_OMP_VEC_MAX_THREADS) want = ISL_OMP_VEC_MAX_THREADS;
     return want;
 }
+static inline int isl_mat_omp_threads(void) {
+    int nt = omp_get_max_threads();
+    if (nt > ISL_OMP_VEC_MAX_THREADS) nt = ISL_OMP_VEC_MAX_THREADS;
+    if (nt < 1) nt = 1;
+    return nt;
+}
 #else
 static inline int isl_vec_omp_threads(int64_t ne) { (void)ne; return 1; }
+static inline int isl_mat_omp_threads(void) { return 1; }
 #endif
 
 #if defined(__aarch64__) || defined(__x86_64__) || SHAKTI_USE_ACCELERATE
@@ -292,7 +299,8 @@ void mat_fmat_mul(double *C, const double *A, const double *B, int64_t m, int64_
 #if defined(__aarch64__) || defined(__x86_64__)
     if (use_simd_mul(m, k, n)) {
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) if (m >= ISL_MAT_OMP_ROWS_MIN)
+        int mmul_nt = isl_mat_omp_threads();
+#pragma omp parallel for schedule(static) if (m >= ISL_MAT_OMP_ROWS_MIN) num_threads(mmul_nt)
 #endif
         for (int64_t i = 0; i < m; i++)
 #if defined(__aarch64__)
@@ -322,7 +330,8 @@ void mat_mul_mixed(double *Cf, int64_t *Ci, const int64_t *Aj, const double *Af,
 #if defined(__aarch64__)
     if (use_simd_mul(m, k, n)) {
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) if (m >= ISL_MAT_OMP_ROWS_MIN)
+        int mmul_nt = isl_mat_omp_threads();
+#pragma omp parallel for schedule(static) if (m >= ISL_MAT_OMP_ROWS_MIN) num_threads(mmul_nt)
 #endif
         for (int64_t i = 0; i < m; i++) {
             for (int64_t j = 0; j < n; j++) {
@@ -354,7 +363,8 @@ void mat_mul_mixed(double *Cf, int64_t *Ci, const int64_t *Aj, const double *Af,
 #if defined(__x86_64__)
     if (use_simd_mul(m, k, n)) {
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) if (m >= ISL_MAT_OMP_ROWS_MIN)
+        int mmul_nt = isl_mat_omp_threads();
+#pragma omp parallel for schedule(static) if (m >= ISL_MAT_OMP_ROWS_MIN) num_threads(mmul_nt)
 #endif
         for (int64_t i = 0; i < m; i++) {
             for (int64_t j = 0; j < n; j++) {
