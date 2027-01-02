@@ -3,6 +3,7 @@
 #include "shakti_internal.h"
 #include "mat_simd.h"
 #include "i64bin.h"
+#include "vec_kernels.h"
 
 /* v_ivec / v_fvec / v_cvec return an error value when the allocation fails.
  * Its data pointer aliases the error string, so a write has to stop first. */
@@ -91,6 +92,17 @@ V *vec_logic(V *a, V *b, int is_and) {
     if (av && bv && a->n != b->n) return v_err("and/or: vector length mismatch");
     int64_t n = av ? a->n : b->n;
     V *r = v_bvec(n);
+    /* SQL masks are bool vectors. Keep that loop free of the per-item type switch. */
+    if (a->t == T_BVEC && b->t == T_BVEC) {
+        const unsigned char *ab = a->B, *bb = b->B;
+        unsigned char *rb = r->B;
+        if (is_and) {
+            for (int64_t i = 0; i < n; i++) rb[i] = (ab[i] && bb[i]) ? 1 : 0;
+        } else {
+            for (int64_t i = 0; i < n; i++) rb[i] = (ab[i] || bb[i]) ? 1 : 0;
+        }
+        return r;
+    }
     int as = av ? 0 : is_truthy(a);
     int bs = bv ? 0 : is_truthy(b);
     for (int64_t i = 0; i < n; i++) {
@@ -98,6 +110,57 @@ V *vec_logic(V *a, V *b, int is_and) {
         int bi = bv ? v_elem_truthy(b, i) : bs;
         r->B[i] = (unsigned char)(is_and ? (ai && bi) : (ai || bi));
     }
+    return r;
+}
+/* ivec in ivec|list[int] → bvec. NULL when b is a list that is not all ints. */
+V *vec_in_ivec(V *a, V *b, int invert) {
+    int64_t bn = b->n;
+    int64_t *needles = NULL;
+    int64_t nneed = 0;
+    if (b->t == T_IVEC) {
+        needles = b->J;
+        nneed = bn;
+    } else {
+        for (int64_t i = 0; i < bn; i++)
+            if (!b->L[i] || b->L[i]->t != T_INT) return NULL;
+        needles = malloc((size_t)bn * sizeof(int64_t));
+        if (!needles) return v_err("out of memory");
+        for (int64_t i = 0; i < bn; i++) needles[i] = b->L[i]->j;
+        nneed = bn;
+    }
+    int64_t bmin = INT64_MAX, bmax = INT64_MIN;
+    for (int64_t i = 0; i < nneed; i++) {
+        if (needles[i] < bmin) bmin = needles[i];
+        if (needles[i] > bmax) bmax = needles[i];
+    }
+    V *r = v_bvec(a->n);
+    if (nneed == 0) {
+        for (int64_t i = 0; i < a->n; i++) r->B[i] = invert ? 1 : 0;
+    } else if (bmin >= 0 && bmax < 1000000 && bmax >= bmin) {
+        unsigned char *pres = calloc((size_t)bmax + 1, 1);
+        if (!pres) {
+            if (b->t == T_LIST) free(needles);
+            v_free(r);
+            return v_err("out of memory");
+        }
+        for (int64_t i = 0; i < nneed; i++) pres[needles[i]] = 1;
+        for (int64_t i = 0; i < a->n; i++) {
+            int64_t v = a->J[i];
+            int hit = (v >= 0 && v <= bmax && pres[v]);
+            r->B[i] = invert ? !hit : hit;
+        }
+        free(pres);
+    } else {
+        for (int64_t i = 0; i < a->n; i++) {
+            int hit = 0;
+            int64_t v = a->J[i];
+            for (int64_t j = 0; j < nneed; j++) {
+                if (needles[j] == v) { hit = 1; break; }
+            }
+            r->B[i] = invert ? !hit : hit;
+        }
+    }
+    if (b->t == T_LIST) free(needles);
     return r;
 }
 double to_float(V *v) {
@@ -203,6 +266,11 @@ V *mat_binop(V *a, V *b, int op) {
                 r = v_fmat(rows, cols);
                 i64_arith_f(r->F, a->J, 0, NULL, yi, ne, op);
             }
+        } else if (op == OP_MOD) {
+            shakti_floor_mod_n(r->F, ne,
+                               a->t == T_FMAT ? a->F : NULL, a->t == T_IMAT ? a->J : NULL, 0,
+                               a->t == T_IMAT ? 2 : 1,
+                               NULL, NULL, y, 0);
         } else {
             for (int64_t i = 0; i < ne; i++) {
                 double x = a->t == T_IMAT ? (double)a->J[i] : a->F[i];
@@ -212,7 +280,6 @@ V *mat_binop(V *a, V *b, int op) {
                 case OP_MUL: r->F[i] = x * y; break;
                 case OP_DIV: r->F[i] = y != 0 ? x / y : 0; break;
                 case OP_FLOORDIV: r->F[i] = y != 0 ? floor_div(x, y) : 0; break;
-                case OP_MOD: r->F[i] = y != 0 ? floor_mod(x, y) : 0; break;
                 case OP_POW: r->F[i] = pow(x, y); break;
                 default: break;
                 }
@@ -232,6 +299,9 @@ V *mat_binop(V *a, V *b, int op) {
                 double x = to_float(a);
                 if (b->t == T_FMAT) {
                     zero = mat_fmat_binop_scalar_rev(out->F, x, b->F, ne, op);
+                } else if (op == OP_MOD) {
+                    zero = shakti_floor_mod_n(out->F, ne, NULL, NULL, x, 0,
+                                              NULL, b->J, 0, 2);
                 } else {
                     for (int64_t i = 0; i < ne; i++) {
                         double yv = (double)b->J[i];
@@ -239,7 +309,6 @@ V *mat_binop(V *a, V *b, int op) {
                         if (op == OP_SUB) out->F[i] = x - yv;
                         else if (op == OP_DIV) out->F[i] = yv != 0 ? x / yv : 0;
                         else if (op == OP_FLOORDIV) out->F[i] = yv != 0 ? floor_div(x, yv) : 0;
-                        else if (op == OP_MOD) out->F[i] = yv != 0 ? floor_mod(x, yv) : 0;
                         else out->F[i] = pow(x, yv);
                     }
                 }
@@ -298,6 +367,13 @@ V *mat_binop(V *a, V *b, int op) {
             }
         }
     }
+    else if (op == OP_MOD && out_t == T_FMAT) {
+        zero = shakti_floor_mod_n(r->F, ne,
+                                  a->t == T_FMAT ? a->F : NULL, a->t == T_IMAT ? a->J : NULL, 0,
+                                  a->t == T_IMAT ? 2 : 1,
+                                  b->t == T_FMAT ? b->F : NULL, b->t == T_IMAT ? b->J : NULL, 0,
+                                  b->t == T_IMAT ? 2 : 1);
+    }
     else {
         for (int64_t i = 0; i < ne; i++) {
             if (out_t == T_FMAT) {
@@ -309,7 +385,6 @@ V *mat_binop(V *a, V *b, int op) {
                 case OP_MUL: r->F[i] = x * y; break;
                 case OP_DIV: zero |= y == 0; r->F[i] = y != 0 ? x / y : 0; break;
                 case OP_FLOORDIV: zero |= y == 0; r->F[i] = y != 0 ? floor_div(x, y) : 0; break;
-                case OP_MOD: zero |= y == 0; r->F[i] = y != 0 ? floor_mod(x, y) : 0; break;
                 case OP_POW: r->F[i] = pow(x, y); break;
                 default: break;
                 }
@@ -609,11 +684,13 @@ V *vec_binop(V *a, V *b, int op) {
             switch(op){case OP_ADD:r->J[i]=x+y;break;case OP_SUB:r->J[i]=x-y;break; \
             case OP_MUL:r->J[i]=x*y;break;case OP_FLOORDIV:zero|=!y;r->J[i]=i64_floordiv(x,y);break; \
             case OP_MOD:zero|=!y;r->J[i]=i64_mod(x,y);break;default:break;}} return div_result(r,zero,op); } \
-        V*r=v_fvec(n); if(!r||r->t!=T_FVEC) return r?r:v_err("out of memory"); for(int64_t i=0;i<n;i++){double x=AT==T_IVEC?(double)a->J[i]:a->F[i], \
+        V*r=v_fvec(n); if(!r||r->t!=T_FVEC) return r?r:v_err("out of memory"); \
+        if(op==OP_MOD){ zero=shakti_floor_mod_n(r->F,n, AT==T_FVEC?a->F:NULL, AT==T_IVEC?a->J:NULL, 0, AT==T_IVEC?2:1, BT==T_FVEC?b->F:NULL, BT==T_IVEC?b->J:NULL, 0, BT==T_IVEC?2:1); return div_result(r,zero,op);} \
+        for(int64_t i=0;i<n;i++){double x=AT==T_IVEC?(double)a->J[i]:a->F[i], \
             y=BT==T_IVEC?(double)b->J[i]:b->F[i]; \
             switch(op){case OP_ADD:r->F[i]=x+y;break;case OP_SUB:r->F[i]=x-y;break; \
             case OP_MUL:r->F[i]=x*y;break;case OP_DIV:zero|=y==0;r->F[i]=y!=0?x/y:0;break; \
-            case OP_FLOORDIV:zero|=y==0;r->F[i]=y!=0?floor_div(x, y):0;break;case OP_MOD:zero|=y==0;r->F[i]=y!=0?floor_mod(x,y):0;break; \
+            case OP_FLOORDIV:zero|=y==0;r->F[i]=y!=0?floor_div(x, y):0;break; \
             case OP_POW:r->F[i]=pow(x,y);break;default:break;}} return div_result(r,zero,op); }
     if((a->t==T_IVEC||a->t==T_FVEC) && (b->t==T_IVEC||b->t==T_FVEC)) {
         VEC_BIN(a->t, b->t, a->J, b->J)
@@ -626,10 +703,11 @@ V *vec_binop(V *a, V *b, int op) {
             case OP_MUL:r->J[i]=x*y;break;case OP_FLOORDIV:zero|=!y;r->J[i]=i64_floordiv(x,y);break; \
             case OP_MOD:zero|=!y;r->J[i]=i64_mod(x,y);break;default:break;}} return div_result(r,zero,op); }
         V*r=v_fvec(n); if(!r||r->t!=T_FVEC) return r?r:v_err("out of memory"); double x=to_float(a);
+        if(op==OP_MOD){ zero=shakti_floor_mod_n(r->F,n, NULL, NULL, x, 0, b->t==T_FVEC?b->F:NULL, b->t==T_IVEC?b->J:NULL, 0, b->t==T_IVEC?2:1); return div_result(r,zero,op);}
         for(int64_t i=0;i<n;i++){double y=b->t==T_IVEC?(double)b->J[i]:b->F[i];
             switch(op){case OP_ADD:r->F[i]=x+y;break;case OP_SUB:r->F[i]=x-y;break;
             case OP_MUL:r->F[i]=x*y;break;case OP_DIV:zero|=y==0;r->F[i]=y!=0?x/y:0;break;
-            case OP_FLOORDIV:zero|=y==0;r->F[i]=y!=0?floor_div(x, y):0;break;case OP_MOD:zero|=y==0;r->F[i]=y!=0?floor_mod(x,y):0;break;
+            case OP_FLOORDIV:zero|=y==0;r->F[i]=y!=0?floor_div(x, y):0;break;
             case OP_POW:r->F[i]=pow(x,y);break;default:break;}} return div_result(r,zero,op);
     }
     if((a->t==T_IVEC||a->t==T_FVEC) && (b->t==T_INT||b->t==T_FLOAT)) {
@@ -641,10 +719,11 @@ V *vec_binop(V *a, V *b, int op) {
             case OP_MUL:r->J[i]=x*y;break;case OP_FLOORDIV:r->J[i]=i64_floordiv(x,y);break; \
             case OP_MOD:r->J[i]=i64_mod(x,y);break;default:break;}} return r; }
         V*r=v_fvec(n); if(!r||r->t!=T_FVEC) return r?r:v_err("out of memory"); double y=to_float(b);
+        if(op==OP_MOD){ if(a->t==T_FVEC) shakti_floor_mod_vs_f64(r->F, a->F, y, n); else shakti_floor_mod_n(r->F,n, NULL, a->J, 0, 2, NULL, NULL, y, 0); return r;}
         for(int64_t i=0;i<n;i++){double x=a->t==T_IVEC?(double)a->J[i]:a->F[i];
             switch(op){case OP_ADD:r->F[i]=x+y;break;case OP_SUB:r->F[i]=x-y;break;
             case OP_MUL:r->F[i]=x*y;break;case OP_DIV:r->F[i]=y!=0?x/y:0;break;
-            case OP_FLOORDIV:r->F[i]=y!=0?floor_div(x, y):0;break;case OP_MOD:r->F[i]=y!=0?floor_mod(x,y):0;break;
+            case OP_FLOORDIV:r->F[i]=y!=0?floor_div(x, y):0;break;
             case OP_POW:r->F[i]=pow(x,y);break;default:break;}} return r;
     }
     if(a->t==T_LIST && b->t==T_LIST && op==OP_ADD) {

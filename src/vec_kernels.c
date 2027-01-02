@@ -2,6 +2,7 @@
 /* vec_kernels.c — SIMD/OpenMP vector reductions (dot, sum). */
 #include "vec_kernels.h"
 #include "a.h"
+#include "i64bin.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -526,4 +527,30 @@ double shakti_dot_f32(const float *a, const float *b, int64_t n) {
 double shakti_sumsq_f32(const float *d, int64_t n) {
     if (n <= 0 || !d) return 0.0;
     return shakti_dot_f32(d, d, n);
+}
+
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+#define SHAKTI_FMA_CLONES __attribute__((target_clones("fma", "default")))
+#else
+#define SHAKTI_FMA_CLONES
+#endif
+
+SHAKTI_FMA_CLONES
+int shakti_floor_mod_n(double *r, int64_t n,
+                       const double *xf, const int64_t *xj, double xs, int x_mode,
+                       const double *yf, const int64_t *yj, double ys, int y_mode) {
+    int zero = 0;
+    for (int64_t i = 0; i < n; i++) {
+        double x = x_mode == 0 ? xs : x_mode == 2 ? (double)xj[i] : xf[i];
+        double y = y_mode == 0 ? ys : y_mode == 2 ? (double)yj[i] : yf[i];
+        zero |= y == 0.0;
+        r[i] = y != 0.0 ? floor_mod(x, y) : 0.0;
+    }
+    return zero;
+}
+
+SHAKTI_FMA_CLONES
+void shakti_floor_mod_vs_f64(double *r, const double *x, double y, int64_t n) {
+    for (int64_t i = 0; i < n; i++)
+        r[i] = floor_mod(x[i], y);
 }

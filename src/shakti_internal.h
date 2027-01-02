@@ -107,6 +107,7 @@ V *v_deserialize(FILE *fp);
 int is_truthy(V *v);
 double to_float(V *v);
 V *vec_logic(V *a, V *b, int is_and);
+V *vec_in_ivec(V *a, V *b, int invert);
 V *vec_binop(V *a, V *b, int op);
 V *mat_binop(V *a, V *b, int op);
 V *table_filter(V *tbl, V *mask);

@@ -1960,73 +1960,8 @@ V *eval(Node *n, Env *e) {
         if(n->op == OP_IN || n->op == OP_NOT_IN) {
             /* Vector membership: ivec in ivec|list[int] → bvec (dense bitset). */
             if (a->t == T_IVEC && (b->t == T_IVEC || b->t == T_LIST)) {
-                int all_int = b->t == T_IVEC;
-                if (b->t == T_LIST) {
-                    all_int = 1;
-                    for (int64_t i = 0; i < b->n; i++)
-                        if (!b->L[i] || b->L[i]->t != T_INT) { all_int = 0; break; }
-                }
-                if (all_int) {
-                int64_t bn = b->n;
-                int64_t *needles = NULL;
-                int64_t nneed = 0;
-                if (b->t == T_IVEC) {
-                    needles = b->J;
-                    nneed = bn;
-                } else {
-                    needles = malloc((size_t)bn * sizeof(int64_t));
-                    if (!needles) {
-                        v_free(a); v_free(b);
-                        return v_err("out of memory");
-                    }
-                    for (int64_t i = 0; i < bn; i++) {
-                        if (!b->L[i] || b->L[i]->t != T_INT) {
-                            free(needles);
-                            v_free(a); v_free(b);
-                            return v_err("in: list members must be int");
-                        }
-                        needles[i] = b->L[i]->j;
-                    }
-                    nneed = bn;
-                }
-                int64_t bmin = INT64_MAX, bmax = INT64_MIN;
-                for (int64_t i = 0; i < nneed; i++) {
-                    if (needles[i] < bmin) bmin = needles[i];
-                    if (needles[i] > bmax) bmax = needles[i];
-                }
-                V *r = v_bvec(a->n);
-                int invert = (n->op == OP_NOT_IN);
-                if (nneed == 0) {
-                    for (int64_t i = 0; i < a->n; i++) r->B[i] = invert ? 1 : 0;
-                } else if (bmin >= 0 && bmax < 1000000 && bmax >= bmin) {
-                    unsigned char *pres = calloc((size_t)bmax + 1, 1);
-                    if (!pres) {
-                        if (b->t == T_LIST) free(needles);
-                        v_free(r); v_free(a); v_free(b);
-                        return v_err("out of memory");
-                    }
-                    for (int64_t i = 0; i < nneed; i++) pres[needles[i]] = 1;
-                    for (int64_t i = 0; i < a->n; i++) {
-                        int64_t v = a->J[i];
-                        int hit = (v >= 0 && v <= bmax && pres[v]);
-                        r->B[i] = invert ? !hit : hit;
-                    }
-                    free(pres);
-                } else {
-                    /* Fallback: linear scan per element (small needle sets). */
-                    for (int64_t i = 0; i < a->n; i++) {
-                        int hit = 0;
-                        int64_t v = a->J[i];
-                        for (int64_t j = 0; j < nneed; j++) {
-                            if (needles[j] == v) { hit = 1; break; }
-                        }
-                        r->B[i] = invert ? !hit : hit;
-                    }
-                }
-                if (b->t == T_LIST) free(needles);
-                v_free(a); v_free(b);
-                return r;
-                }
+                V *r = vec_in_ivec(a, b, n->op == OP_NOT_IN);
+                if (r) { v_free(a); v_free(b); return r; }
             }
             int found = 0;
             if(b->t==T_LIST) {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "mat_simd.h"
 #include "i64bin.h"
+#include "vec_kernels.h"
 #include "a.h"
 #include <limits.h>
 #include <math.h>
@@ -400,6 +401,8 @@ void mat_mul_mixed(double *Cf, int64_t *Ci, const int64_t *Aj, const double *Af,
 
 static int fmat_binop_mm_scalar(double *r, const double *a, const double *b, int64_t ne, int op) {
     int zero = 0;
+    if (op == 10)
+        return shakti_floor_mod_n(r, ne, a, NULL, 0, 1, b, NULL, 0, 1);
     for (int64_t i = 0; i < ne; i++) {
         double x = a[i], y = b[i];
         switch (op) {
@@ -408,7 +411,6 @@ static int fmat_binop_mm_scalar(double *r, const double *a, const double *b, int
         case 11: r[i] = x * y; break;
         case 2: zero |= y == 0; r[i] = y != 0 ? x / y : 0; break;
         case 4: zero |= y == 0; r[i] = y != 0 ? floor_div(x, y) : 0; break;
-        case 10: zero |= y == 0; r[i] = y != 0 ? floor_mod(x, y) : 0; break;
         case 17: r[i] = pow(x, y); break;
         default: r[i] = x; break;
         }
@@ -515,6 +517,10 @@ void mat_fmat_binop_scalar(double *r, const double *a, double y, int64_t ne, int
         return;
     }
 #endif
+    if (op == 10) {
+        shakti_floor_mod_vs_f64(r, a, y, ne);
+        return;
+    }
     for (int64_t i = 0; i < ne; i++) {
         double x = a[i];
         switch (op) {
@@ -523,7 +529,6 @@ void mat_fmat_binop_scalar(double *r, const double *a, double y, int64_t ne, int
         case 11: r[i] = x * y; break;
         case 2: r[i] = y != 0 ? x / y : 0; break;
         case 4: r[i] = y != 0 ? floor_div(x, y) : 0; break;
-        case 10: r[i] = y != 0 ? floor_mod(x, y) : 0; break;
         case 17: r[i] = pow(x, y); break;
         default: break;
         }
@@ -581,6 +586,8 @@ int mat_fmat_binop_scalar_rev(double *r, double x, const double *b, int64_t ne, 
         return zero;
     }
 #endif
+    if (op == 10)
+        return shakti_floor_mod_n(r, ne, NULL, NULL, x, 0, b, NULL, 0, 1);
     for (int64_t i = 0; i < ne; i++) {
         double y = b[i];
         switch (op) {
@@ -589,7 +596,6 @@ int mat_fmat_binop_scalar_rev(double *r, double x, const double *b, int64_t ne, 
         case 11: r[i] = x * y; break;
         case 2: zero |= y == 0; r[i] = y != 0 ? x / y : 0; break;
         case 4: zero |= y == 0; r[i] = y != 0 ? floor_div(x, y) : 0; break;
-        case 10: zero |= y == 0; r[i] = y != 0 ? floor_mod(x, y) : 0; break;
         case 17: r[i] = pow(x, y); break;
         default: break;
         }
